@@ -1,0 +1,11 @@
+fastapi>=0.136,<1
+uvicorn<1
+SQLAlchemy>=2.0,<2.1
+Alembic<2
+PyMySQL[rsa]<2
+pydantic>=2,<3
+argon2-cffi<26
+python-dotenv<2
+email-validator<3
+pytest<10
+httpx<1

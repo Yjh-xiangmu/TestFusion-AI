@@ -1,0 +1,4 @@
+{
+  "extends": "../frontend/tsconfig.json",
+  "include": ["src/**/*.ts", "src/**/*.vue", "../frontend/src/shared/**/*.ts", "../frontend/src/shared/**/*.vue", "vite.config.ts"]
+}

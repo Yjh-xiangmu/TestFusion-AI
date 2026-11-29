@@ -1,0 +1,36 @@
+# Local config and secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+# JS
+node_modules/
+.npm-cache/
+dist/
+# IDE and OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+# Test artifacts and local storage
+storage/*
+!storage/.gitkeep
+*.jtl
+*.log
+playwright-report/
+test-results/
+
+
+# Local IDE and end-to-end test artifacts
+.idea/
+playwright-report/
+test-results/
+*.log
