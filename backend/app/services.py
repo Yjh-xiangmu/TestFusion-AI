@@ -7,7 +7,7 @@ from email_validator import EmailNotValidError, validate_email
 from sqlalchemy import func, or_, select, update
 from sqlalchemy.dialects.mysql import insert
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, load_only
 
 from .db import utc_now
 from .models import AuditLog, LoginLog, LoginThrottle, Role, User, UserSession, user_roles
@@ -21,6 +21,18 @@ LOGIN_IDENTIFIER_LIMIT = 5
 
 
 class AccountConflict(Exception):
+    pass
+
+
+class AccountNotFound(Exception):
+    pass
+
+
+class PasswordResetForbidden(Exception):
+    pass
+
+
+class PasswordUnchanged(Exception):
     pass
 
 
@@ -43,7 +55,9 @@ def _matching_accounts(db: Session, user: RegisterInput) -> list[User]:
     return list(db.scalars(select(User).where(or_(User.username == user.username, User.email == user.email))))
 
 
-def _create_account(db: Session, details: RegisterInput, role_name: str, event: str, request_id: str) -> User:
+def _create_account(
+    db: Session, details: RegisterInput, role_name: str, event: str, request_id: str, *, admin_id: int | None = None,
+) -> User:
     role = db.get(Role, role_name)
     if role is None:
         raise RuntimeError("The required account role is unavailable")
@@ -52,6 +66,8 @@ def _create_account(db: Session, details: RegisterInput, role_name: str, event: 
         db.add(user)
         db.flush()
         db.add(AuditLog(user_id=user.id, event=event, request_id=request_id))
+        if admin_id is not None:
+            db.add(AuditLog(user_id=admin_id, event="admin_created_account", request_id=request_id))
         db.commit()
     except IntegrityError as exc:
         db.rollback()
@@ -61,10 +77,11 @@ def _create_account(db: Session, details: RegisterInput, role_name: str, event: 
     return user
 
 
-def register_account(db: Session, details: RegisterInput, request_id: str) -> User:
+def register_account(db: Session, details: RegisterInput, request_id: str, *, admin_id: int | None = None) -> User:
     if _matching_accounts(db, details):
         raise AccountConflict
-    return _create_account(db, details, "member", "account_registered", request_id)
+    event = "account_created_by_admin" if admin_id is not None else "account_registered"
+    return _create_account(db, details, "member", event, request_id, admin_id=admin_id)
 
 
 def bootstrap_admin(db: Session, username: str, email: str, password: str) -> BootstrapResult:
@@ -131,7 +148,8 @@ def login_account(
         raise LoginRateLimited(max(1, int((identity_bucket.expires_at - now).total_seconds()) + 1))
 
     field = User.email if "@" in identifier else User.username
-    user = db.scalar(select(User).where(field == identifier))
+    # Serialize password verification and session issuance with password resets for this account.
+    user = db.scalar(select(User).where(field == identifier).with_for_update())
     verified = verify_password(details.password, user.password_hash if user else None)
     if not verified or user is None or user.status != "active":
         peer_bucket.failures += 1
@@ -164,6 +182,26 @@ def revoke_session(db: Session, session: UserSession, request_id: str) -> None:
     db.commit()
 
 
+def reset_member_password(db: Session, user_id: int, password: str, admin_id: int, request_id: str) -> None:
+    user = db.scalar(select(User).where(User.id == user_id).with_for_update())
+    if user is None:
+        raise AccountNotFound
+    roles = {role.name for role in user.roles}
+    if "member" not in roles or "admin" in roles:
+        raise PasswordResetForbidden
+    if verify_password(password, user.password_hash):
+        raise PasswordUnchanged
+    user.password_hash = hash_password(password)
+    db.execute(update(UserSession).where(
+        UserSession.user_id == user.id, UserSession.revoked_at.is_(None),
+    ).values(revoked_at=utc_now()))
+    db.add_all([
+        AuditLog(user_id=admin_id, event="admin_reset_password", request_id=request_id),
+        AuditLog(user_id=user.id, event="password_reset_by_admin", request_id=request_id),
+    ])
+    db.commit()
+
+
 def overview_counts(db: Session) -> dict[str, int]:
     return {
         "users": db.scalar(select(func.count()).select_from(User)),
@@ -174,3 +212,17 @@ def overview_counts(db: Session) -> dict[str, int]:
             )
         ),
     }
+
+
+def list_accounts(db: Session, page: int, page_size: int, query: str) -> tuple[list[User], int]:
+    records = select(User).options(
+        load_only(User.id, User.username, User.email, User.created_at, User.status, raiseload=True),
+    )
+    count = select(func.count()).select_from(User)
+    if query:
+        matches = or_(User.username.icontains(query, autoescape=True), User.email.icontains(query, autoescape=True))
+        records = records.where(matches)
+        count = count.where(matches)
+    total = db.scalar(count) or 0
+    users = db.scalars(records.order_by(User.id.desc()).offset((page - 1) * page_size).limit(page_size))
+    return list(users), total

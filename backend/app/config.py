@@ -10,8 +10,12 @@ from sqlalchemy import URL
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-SCHEMA_REVISION = "0001_phase1"
+SCHEMA_REVISION = "0004_api_workbench"
 DEFAULT_ORIGINS = "http://127.0.0.1:5173,http://127.0.0.1:5174"
+DEMO_RESPONSE_HEADER = "X-TestFusion-Demo"
+DEMO_RESPONSE_MARKER = "local-items-v1"
+DEMO_TOKEN_HEADER = "X-TestFusion-Demo-Token"
+DEMO_ACTOR_HEADER = "X-TestFusion-Actor"
 
 
 class DatabaseConfigurationError(ValueError):
@@ -24,6 +28,10 @@ def as_bool(value: str, name: str) -> bool:
     if value.strip().lower() in {"0", "false"}:
         return False
     raise ValueError(f"{name} must be true or false")
+
+
+def valid_demo_token(token: str) -> bool:
+    return re.fullmatch(r"[A-Za-z0-9_-]{32,128}", token) is not None
 
 
 @dataclass(frozen=True)
@@ -39,6 +47,15 @@ class Settings:
     session_secure_cookie: bool = False
     session_ttl_seconds: int = 8 * 60 * 60
     allowed_origins: frozenset[str] = frozenset(DEFAULT_ORIGINS.split(","))
+    api_test_demo_enabled: bool = False
+    api_test_demo_token: str = field(default="", repr=False)
+    api_test_public_read_enabled: bool = False
+    api_test_targets_enabled: bool = False
+    api_test_targets_json: str = field(default="[]", repr=False)
+
+    @property
+    def api_test_demo_available(self) -> bool:
+        return self.api_test_demo_enabled and valid_demo_token(self.api_test_demo_token)
 
     def url(self, *, migration: bool = False) -> URL:
         user, password = self.db_user, self.db_password
@@ -91,4 +108,9 @@ def get_settings() -> Settings:
         registration_enabled=as_bool(values.get("REGISTRATION_ENABLED") or "true", "REGISTRATION_ENABLED"),
         session_secure_cookie=as_bool(values.get("SESSION_SECURE_COOKIE") or "false", "SESSION_SECURE_COOKIE"),
         session_ttl_seconds=ttl, allowed_origins=origins,
+        api_test_demo_enabled=as_bool(values.get("API_TEST_DEMO_ENABLED") or "false", "API_TEST_DEMO_ENABLED"),
+        api_test_demo_token=values.get("API_TEST_DEMO_TOKEN") or "",
+        api_test_public_read_enabled=as_bool(values.get("API_TEST_PUBLIC_READ_ENABLED") or "false", "API_TEST_PUBLIC_READ_ENABLED"),
+        api_test_targets_enabled=as_bool(values.get("API_TEST_TARGETS_ENABLED") or "false", "API_TEST_TARGETS_ENABLED"),
+        api_test_targets_json=values.get("API_TEST_TARGETS_JSON") or "[]",
     )

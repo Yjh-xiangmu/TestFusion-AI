@@ -17,6 +17,7 @@ export class ApiError extends Error {
     public status: number,
     message: string,
     public requestId?: string,
+    public code?: string,
   ) {
     super(message)
   }
@@ -51,6 +52,7 @@ export async function request<T>(path: string, init: RequestInit = {}): Promise<
       response.status,
       typeof body?.message === 'string' ? body.message : '服务暂时不可用，请稍后重试。',
       typeof body?.request_id === 'string' ? body.request_id : undefined,
+      typeof body?.code === 'string' ? body.code : undefined,
     )
   }
   return body as T

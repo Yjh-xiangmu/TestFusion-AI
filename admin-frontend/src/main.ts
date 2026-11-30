@@ -1,4 +1,5 @@
 import { createApp, defineComponent, h } from 'vue'
+import type { Component } from 'vue'
 import { createRouter, createWebHistory, RouterLink } from 'vue-router'
 import type { RouteRecordRaw } from 'vue-router'
 import 'element-plus/theme-chalk/dark/css-vars.css'
@@ -6,6 +7,7 @@ import '../../frontend/src/shared/style.css'
 import PendingPage from '../../frontend/src/shared/PendingPage.vue'
 import App from './App.vue'
 import OverviewPage from './OverviewPage.vue'
+import UsersPage from './UsersPage.vue'
 import { navigation } from './navigation'
 
 const UnmatchedPage = defineComponent({
@@ -15,10 +17,12 @@ const UnmatchedPage = defineComponent({
   ]),
 })
 
+const implementedPages: Record<string, Component> = { '/overview': OverviewPage, '/users': UsersPage }
+
 const pages: RouteRecordRaw[] = navigation.flatMap(group => group.items).map(item => ({
   path: item.path,
   meta: { title: item.title },
-  component: item.path === '/overview' ? OverviewPage : defineComponent({ setup: () => () => h(PendingPage, { item }) }),
+  component: implementedPages[item.path] ?? defineComponent({ setup: () => () => h(PendingPage, { item }) }),
 }))
 
 const router = createRouter({

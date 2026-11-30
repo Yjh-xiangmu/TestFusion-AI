@@ -6,6 +6,7 @@ $script:RuntimeDir = Join-Path $ProjectRoot 'storage\phase1'
 $script:DataDir = Join-Path $RuntimeDir 'mysql'
 $script:DbPort = 3307
 $script:ApiPort = 8000
+$script:DemoPort = 8001
 $script:UserPort = 5173
 $script:AdminPort = 5174
 
@@ -55,6 +56,28 @@ function Write-RuntimeFile {
             Remove-Item -LiteralPath $tempPath -Force
         }
     }
+}
+
+function Get-LocalAiConfigKey {
+    param([ValidateSet('local', 'test')][string]$Profile)
+
+    $path = Join-Path $RuntimeDir "ai-config-$Profile.secret"
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+        $bytes = New-Object byte[] 32
+        $rng = [Security.Cryptography.RandomNumberGenerator]::Create()
+        try {
+            $rng.GetBytes($bytes)
+            $key = [Convert]::ToBase64String($bytes).Replace('+', '-').Replace('/', '_')
+            Write-RuntimeFile $path $key
+        } finally {
+            $rng.Dispose()
+        }
+    }
+    $key = [IO.File]::ReadAllText($path)
+    if ($key -cnotmatch '\A[A-Za-z0-9_-]{43}=\z') {
+        throw 'The local model configuration encryption key has an invalid format.'
+    }
+    return $key
 }
 
 function Invoke-WithRuntimeLock {
@@ -119,9 +142,12 @@ function Get-OwnedProcess {
 }
 
 function Start-OwnedProcess {
-    param([string]$Name, [string]$File, [string[]]$Arguments, [string]$Directory, [int]$Port)
+    param([string]$Name, [string]$File, [string[]]$Arguments, [string]$Directory, [int]$Port = 0)
 
-    if ((Get-OwnedProcess $Name) -or (Test-LoopbackPort $Port)) {
+    if (Get-OwnedProcess $Name) {
+        throw "$Name is already running."
+    }
+    if ($Port -gt 0 -and (Test-LoopbackPort $Port)) {
         throw "Cannot start $Name because 127.0.0.1:$Port is already in use."
     }
     $stdout = Join-Path $RuntimeDir "$Name.out.log"

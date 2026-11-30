@@ -9,3 +9,4 @@ python-dotenv<2
 email-validator<3
 pytest<10
 httpx<1
+dnspython>=2,<3

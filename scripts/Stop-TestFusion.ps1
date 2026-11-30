@@ -16,7 +16,9 @@ Invoke-WithRuntimeLock {
     Initialize-RuntimeDirectory
     Stop-OwnedWebProcess 'admin'
     Stop-OwnedWebProcess 'web'
+    Stop-OwnedWebProcess 'api-worker'
     Stop-OwnedWebProcess 'api'
+    Stop-OwnedWebProcess 'api-demo'
     Stop-LocalDatabase
     $modePath = Join-Path $RuntimeDir 'active-profile.txt'
     if (Test-Path -LiteralPath $modePath) {

@@ -1,0 +1,267 @@
+import csv
+from io import StringIO
+from json import loads
+from typing import Annotated, Literal
+
+from fastapi import APIRouter, Path, Response
+from pydantic import Field, ValidationError, field_validator
+from sqlalchemy import select
+
+from .api import ApiError, CurrentSession, Db, SAME_ORIGIN
+from .api_lab_models import ApiCollection, ApiDataset, ApiEnvironment, ApiFolder, ApiWorkspaceVariables
+from .api_lab_store import (
+    Variable, allowed_workbench_targets, check_quota, commit_library, lock_workspace,
+    owned_folder, owned_record, read_variables, save_variables, target_for_user, visible_variables,
+)
+from .api_targets import TargetId
+from .api_testing import reject_nonfinite
+from .api_workspace import ImportRoute, WorkspaceChange
+from .api_workspace_schemas import JsonScalar, VariableName, WorkspaceId, WorkspaceName, is_secret_key
+from .config import get_settings
+from .schemas import InputSchema
+from .security import API_PREFIX
+
+
+router = APIRouter(prefix=f'{API_PREFIX}/api-tests', tags=['api-tests'], route_class=ImportRoute)
+StoredId = Annotated[int, Path(ge=1, le=2**53 - 1)]
+
+
+class NamedItem(InputSchema):
+    name: WorkspaceName
+
+
+class VariableList(InputSchema):
+    variables: list[Variable] = Field(default_factory=list, max_length=40)
+
+
+class EnvironmentInput(NamedItem, VariableList):
+    target_id: TargetId
+
+
+class FolderInput(NamedItem):
+    collection_id: WorkspaceId
+
+
+class DatasetInput(NamedItem):
+    rows: list[dict[VariableName, JsonScalar]] = Field(min_length=1, max_length=100)
+
+    @field_validator('rows')
+    @classmethod
+    def check_columns(cls, records):
+        columns = list(records[0])
+        if not columns or len(columns) > 24 or any(is_secret_key(name) for name in columns):
+            raise ValueError('datasets require between 1 and 24 non-credential columns')
+        if any(set(row) != set(columns) for row in records):
+            raise ValueError('all dataset rows must provide the same columns')
+        return [{name: row[name] for name in columns} for row in records]
+
+
+class DatasetImport(InputSchema):
+    format: Literal['csv', 'json']
+    text: str = Field(min_length=1, max_length=256 * 1024, repr=False)
+
+
+def variables_for(row: ApiEnvironment | ApiWorkspaceVariables | None, owner_id: int):
+    return read_variables(row.variables if row else None, owner_id)
+
+
+def environment_view(row: ApiEnvironment, owner_id: int, targets: dict) -> dict:
+    return {'id': row.id, 'name': row.name, 'target_id': row.target_id, 'authorized': row.target_id in targets,
+            'variables': visible_variables(variables_for(row, owner_id))}
+
+
+def dataset_view(row: ApiDataset) -> dict:
+    return {'id': row.id, 'name': row.name, 'rows': row.rows}
+
+
+@router.get('/library')
+def get_library(db: Db, session: CurrentSession):
+    owner_id = session.user_id
+    targets = allowed_workbench_targets(owner_id)
+    collections = list(db.scalars(select(ApiCollection).where(ApiCollection.owner_id == owner_id).order_by(ApiCollection.name)))
+    folders = db.scalars(select(ApiFolder).join(ApiCollection).where(ApiCollection.owner_id == owner_id).order_by(ApiFolder.name))
+    scopes = db.scalars(select(ApiEnvironment).where(ApiEnvironment.owner_id == owner_id).order_by(ApiEnvironment.name))
+    datasets = db.scalars(select(ApiDataset).where(ApiDataset.owner_id == owner_id).order_by(ApiDataset.name))
+    return {
+        'public_read_enabled': get_settings().api_test_public_read_enabled,
+        'targets': [{'id': target.id, 'name': target.name, 'origin': target.origin,
+                     'routes': [route.model_dump() for route in target.grants]} for target in targets.values()],
+        'collections': [{'id': row.id, 'name': row.name} for row in collections],
+        'folders': [{'id': row.id, 'name': row.name, 'collection_id': row.collection_id} for row in folders],
+        'environments': [environment_view(row, owner_id, targets) for row in scopes],
+        'datasets': [{'id': row.id, 'name': row.name, 'row_count': len(row.rows),
+                      'columns': list(row.rows[0]) if row.rows else []} for row in datasets],
+        'variables': visible_variables(variables_for(db.get(ApiWorkspaceVariables, owner_id), owner_id)),
+    }
+
+
+@router.post('/collections', status_code=201, dependencies=[SAME_ORIGIN])
+def create_collection(details: NamedItem, db: Db, session: WorkspaceChange):
+    owner_id = session.user_id
+    lock_workspace(db, owner_id)
+    check_quota(db, ApiCollection, owner_id, 30)
+    row = ApiCollection(owner_id=owner_id, name=details.name)
+    db.add(row)
+    commit_library(db)
+    return {'id': row.id, 'name': row.name}
+
+
+@router.put('/collections/{item_id}', dependencies=[SAME_ORIGIN])
+def rename_collection(item_id: StoredId, details: NamedItem, db: Db, session: WorkspaceChange):
+    owner_id = session.user_id
+    lock_workspace(db, owner_id)
+    row = owned_record(db, ApiCollection, owner_id, item_id)
+    row.name = details.name
+    commit_library(db)
+    return {'id': row.id, 'name': row.name}
+
+
+@router.delete('/collections/{item_id}', status_code=204, dependencies=[SAME_ORIGIN])
+def delete_collection(item_id: StoredId, db: Db, session: WorkspaceChange) -> Response:
+    owner_id = session.user_id
+    lock_workspace(db, owner_id)
+    db.delete(owned_record(db, ApiCollection, owner_id, item_id))
+    db.commit()
+    return Response(status_code=204)
+
+
+@router.post('/folders', status_code=201, dependencies=[SAME_ORIGIN])
+def create_folder(details: FolderInput, db: Db, session: WorkspaceChange):
+    owner_id = session.user_id
+    lock_workspace(db, owner_id)
+    owned_record(db, ApiCollection, owner_id, details.collection_id)
+    existing = list(db.scalars(select(ApiFolder.id).where(ApiFolder.collection_id == details.collection_id).limit(30)))
+    if len(existing) >= 30:
+        raise ApiError(409, 'API_TEST_WORKSPACE_LIMIT', '此集合的目录数量已达上限。')
+    row = ApiFolder(collection_id=details.collection_id, name=details.name)
+    db.add(row)
+    commit_library(db)
+    return {'id': row.id, 'name': row.name, 'collection_id': row.collection_id}
+
+
+@router.put('/folders/{item_id}', dependencies=[SAME_ORIGIN])
+def rename_folder(item_id: StoredId, details: NamedItem, db: Db, session: WorkspaceChange):
+    owner_id = session.user_id
+    lock_workspace(db, owner_id)
+    row = owned_folder(db, owner_id, item_id)
+    row.name = details.name
+    commit_library(db)
+    return {'id': row.id, 'name': row.name, 'collection_id': row.collection_id}
+
+
+@router.delete('/folders/{item_id}', status_code=204, dependencies=[SAME_ORIGIN])
+def remove_folder(item_id: StoredId, db: Db, session: WorkspaceChange) -> Response:
+    owner_id = session.user_id
+    lock_workspace(db, owner_id)
+    db.delete(owned_folder(db, owner_id, item_id))
+    db.commit()
+    return Response(status_code=204)
+
+
+@router.put('/variables', dependencies=[SAME_ORIGIN])
+def update_variables(details: VariableList, db: Db, session: WorkspaceChange):
+    owner_id = session.user_id
+    lock_workspace(db, owner_id)
+    row = db.get(ApiWorkspaceVariables, owner_id)
+    stored = save_variables(details.variables, variables_for(row, owner_id), owner_id)
+    if row is None:
+        db.add(ApiWorkspaceVariables(owner_id=owner_id, variables=stored))
+    else:
+        row.variables = stored
+    db.commit()
+    return {'variables': visible_variables(read_variables(stored, owner_id))}
+
+
+@router.post('/environments', status_code=201, dependencies=[SAME_ORIGIN])
+def create_environment(details: EnvironmentInput, db: Db, session: WorkspaceChange):
+    owner_id = session.user_id
+    target = target_for_user(owner_id, details.target_id)
+    lock_workspace(db, owner_id)
+    check_quota(db, ApiEnvironment, owner_id, 20)
+    row = ApiEnvironment(owner_id=owner_id, name=details.name, target_id=target.id,
+                         variables=save_variables(details.variables, [], owner_id))
+    db.add(row)
+    commit_library(db)
+    return environment_view(row, owner_id, {target.id: target})
+
+
+@router.put('/environments/{item_id}', dependencies=[SAME_ORIGIN])
+def update_environment(item_id: StoredId, details: EnvironmentInput, db: Db, session: WorkspaceChange):
+    owner_id = session.user_id
+    target = target_for_user(owner_id, details.target_id)
+    lock_workspace(db, owner_id)
+    row = owned_record(db, ApiEnvironment, owner_id, item_id)
+    if row.target_id != target.id:
+        raise ApiError(409, 'API_TEST_ENV_TARGET_FIXED', '请为不同目标创建一个新环境。')
+    row.variables = save_variables(details.variables, variables_for(row, owner_id), owner_id)
+    row.name = details.name
+    commit_library(db)
+    return environment_view(row, owner_id, {target.id: target})
+
+
+@router.delete('/environments/{item_id}', status_code=204, dependencies=[SAME_ORIGIN])
+def remove_environment(item_id: StoredId, db: Db, session: WorkspaceChange) -> Response:
+    owner_id = session.user_id
+    lock_workspace(db, owner_id)
+    db.delete(owned_record(db, ApiEnvironment, owner_id, item_id))
+    db.commit()
+    return Response(status_code=204)
+
+
+@router.post('/datasets/parse', dependencies=[SAME_ORIGIN])
+def parse_dataset(details: DatasetImport, _: WorkspaceChange):
+    try:
+        content = details.text.lstrip('\ufeff')
+        if len(content.encode('utf-8')) > 256 * 1024:
+            raise ValueError
+        if details.format == 'json':
+            rows = loads(content, parse_constant=reject_nonfinite)
+        else:
+            reader = csv.DictReader(StringIO(content, newline=''), strict=True)
+            columns = reader.fieldnames or []
+            if len(columns) != len(set(columns)):
+                raise ValueError
+            rows = []
+            for row in reader:
+                if len(rows) >= 100 or None in row or any(value is None for value in row.values()):
+                    raise ValueError
+                rows.append(row)
+        parsed = DatasetInput(name='导入预览', rows=rows)
+    except (ValueError, csv.Error, ValidationError, RecursionError):
+        raise ApiError(422, 'API_TEST_DATASET_INVALID', '数据集需包含 1–100 行、相同的 1–24 个字段，字段名需可作变量且不含凭证。') from None
+    return {'rows': parsed.rows}
+
+
+@router.post('/datasets', status_code=201, dependencies=[SAME_ORIGIN])
+def create_dataset(details: DatasetInput, db: Db, session: WorkspaceChange):
+    owner_id = session.user_id
+    lock_workspace(db, owner_id)
+    check_quota(db, ApiDataset, owner_id, 30)
+    row = ApiDataset(owner_id=owner_id, name=details.name, rows=details.rows)
+    db.add(row)
+    commit_library(db)
+    return dataset_view(row)
+
+
+@router.get('/datasets/{item_id}')
+def get_dataset(item_id: StoredId, db: Db, session: CurrentSession):
+    return dataset_view(owned_record(db, ApiDataset, session.user_id, item_id))
+
+
+@router.put('/datasets/{item_id}', dependencies=[SAME_ORIGIN])
+def update_dataset(item_id: StoredId, details: DatasetInput, db: Db, session: WorkspaceChange):
+    owner_id = session.user_id
+    lock_workspace(db, owner_id)
+    row = owned_record(db, ApiDataset, owner_id, item_id)
+    row.name, row.rows = details.name, details.rows
+    commit_library(db)
+    return dataset_view(row)
+
+
+@router.delete('/datasets/{item_id}', status_code=204, dependencies=[SAME_ORIGIN])
+def remove_dataset(item_id: StoredId, db: Db, session: WorkspaceChange) -> Response:
+    owner_id = session.user_id
+    lock_workspace(db, owner_id)
+    db.delete(owned_record(db, ApiDataset, owner_id, item_id))
+    db.commit()
+    return Response(status_code=204)

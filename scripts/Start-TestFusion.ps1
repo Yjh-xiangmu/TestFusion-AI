@@ -6,7 +6,7 @@ Creates backend\.venv if required and installs the Python and npm locked depende
 .PARAMETER MySqlBin
 Directory containing mysqld.exe, mysql.exe and mysqladmin.exe. Defaults to the mysql.exe directory on PATH.
 .PARAMETER TestDatabase
-Uses the separate testfusion_ai_test schema. Stop the default instance before changing profiles.
+Uses the separate testfusion_ai_test schema and starts the loopback API demo. Stop before changing profiles.
 #>
 [CmdletBinding()]
 param([switch]$InstallDependencies, [string]$MySqlBin, [switch]$TestDatabase)
@@ -49,6 +49,8 @@ Invoke-WithRuntimeLock {
         @{ Name = 'admin'; Url = "http://127.0.0.1:$AdminPort/"; Port = $AdminPort; Directory = $adminFrontend }
     )
     $active = @($applications | Where-Object { Get-OwnedProcess $_.Name })
+    if (Get-OwnedProcess 'api-demo') { $active += 'api-demo' }
+    if (Get-OwnedProcess 'api-worker') { $active += 'api-worker' }
     if ($active.Count -gt 0) {
         if (-not (Test-Path -LiteralPath $modePath) -or [IO.File]::ReadAllText($modePath) -ne $profile) {
             throw 'Stop TestFusion AI before changing the running database profile.'
@@ -92,7 +94,8 @@ Invoke-WithRuntimeLock {
     }
 
     $variables = @('TF_ENV_FILE', 'MIGRATION_DB_USER', 'MIGRATION_DB_PASSWORD', 'DB_HOST', 'DB_PORT',
-        'DB_NAME', 'DB_USER', 'DB_PASSWORD', 'TESTFUSION_API_TARGET')
+        'DB_NAME', 'DB_USER', 'DB_PASSWORD', 'TESTFUSION_API_TARGET', 'API_TEST_DEMO_ENABLED',
+        'API_TEST_DEMO_TOKEN', 'API_TEST_PUBLIC_READ_ENABLED', 'AI_CONFIG_ENCRYPTION_KEY')
     $saved = @{}
     foreach ($name in $variables) {
         $saved[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
@@ -103,7 +106,19 @@ Invoke-WithRuntimeLock {
     try {
         $env:TF_ENV_FILE = $applicationEnv
         $env:TESTFUSION_API_TARGET = "http://127.0.0.1:$ApiPort"
+        $env:API_TEST_DEMO_ENABLED = if ($TestDatabase) { 'true' } else { 'false' }
+        $env:API_TEST_PUBLIC_READ_ENABLED = if ($saved['API_TEST_PUBLIC_READ_ENABLED']) { $saved['API_TEST_PUBLIC_READ_ENABLED'] } else { 'true' }
         Initialize-LocalDatabase $MySqlBin -IncludeTestDatabase:$TestDatabase
+        if ($TestDatabase) {
+            $env:API_TEST_DEMO_TOKEN = Get-DatabaseSecret 'api-demo-token'
+            if (-not (Get-OwnedProcess 'api-demo')) {
+                Start-OwnedProcess -Name 'api-demo' -File $python -Arguments @('-m', 'uvicorn', 'app.api_demo:app',
+                    '--host', '127.0.0.1', '--port', "$DemoPort", '--no-proxy-headers', '--no-access-log') `
+                    -Directory $backend -Port $DemoPort | Out-Null
+                $started.Add('api-demo')
+            }
+            Wait-OwnedService 'api-demo' { Test-HttpReady "http://127.0.0.1:$DemoPort/health" -Json }
+        }
         if (-not (Get-OwnedProcess 'api')) {
             $migration = Get-Content -LiteralPath $migrationEnv -Raw
             if ($migration -cnotmatch '\AMIGRATION_DB_USER=([a-z_]+)\r?\nMIGRATION_DB_PASSWORD=([A-Za-z0-9_-]{48})\r?\n\z') {
@@ -116,11 +131,24 @@ Invoke-WithRuntimeLock {
             } finally {
                 Remove-Item Env:MIGRATION_DB_USER,Env:MIGRATION_DB_PASSWORD -ErrorAction SilentlyContinue
             }
+            $env:AI_CONFIG_ENCRYPTION_KEY = Get-LocalAiConfigKey $profile
             Start-OwnedProcess -Name 'api' -File $python -Arguments @('-m', 'uvicorn', 'app.main:app',
-                '--host', '127.0.0.1', '--port', "$ApiPort", '--no-proxy-headers') -Directory $backend -Port $ApiPort | Out-Null
+                '--host', '127.0.0.1', '--port', "$ApiPort", '--no-proxy-headers', '--no-access-log') `
+                -Directory $backend -Port $ApiPort | Out-Null
             $started.Add('api')
         }
         Wait-OwnedService 'api' { Test-HttpReady $applications[0].Url -Json }
+        if (-not (Get-OwnedProcess 'api-worker')) {
+            $env:AI_CONFIG_ENCRYPTION_KEY = Get-LocalAiConfigKey $profile
+            Start-OwnedProcess -Name 'api-worker' -File $python -Arguments @('-m', 'app.api_worker') -Directory $backend | Out-Null
+            $started.Add('api-worker')
+        }
+        Remove-Item Env:API_TEST_DEMO_TOKEN,Env:AI_CONFIG_ENCRYPTION_KEY -ErrorAction SilentlyContinue
+        $workerLog = Join-Path $RuntimeDir 'api-worker.err.log'
+        Wait-OwnedService 'api-worker' {
+            (Test-Path -LiteralPath $workerLog -PathType Leaf) -and
+                (Select-String -LiteralPath $workerLog -SimpleMatch 'API test worker ready' -Quiet)
+        }
 
         foreach ($app in @($applications | Where-Object { $_.Name -ne 'api' })) {
             if (-not (Get-OwnedProcess $app.Name)) {
@@ -160,4 +188,6 @@ Invoke-WithRuntimeLock {
     Write-Host "User site: http://127.0.0.1:$UserPort/"
     Write-Host "Admin site: http://127.0.0.1:$AdminPort/"
     Write-Host "API readiness: http://127.0.0.1:$ApiPort/api/v1/health/ready"
+    Write-Host 'API batch worker: ready'
+    if ($TestDatabase) { Write-Host "API test demo: http://127.0.0.1:$DemoPort/health" }
 }

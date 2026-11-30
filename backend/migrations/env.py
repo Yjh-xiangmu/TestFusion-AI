@@ -3,7 +3,8 @@ from hashlib import sha256
 from alembic import context
 from sqlalchemy import create_engine, text
 
-from app import models
+# Import the modules that declare mapped tables before reading the shared metadata.
+from app import ai_model_config, api_lab_models, api_workspace_models, models
 from app.config import get_settings
 
 

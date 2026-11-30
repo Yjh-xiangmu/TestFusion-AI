@@ -52,3 +52,58 @@
 后端初次实测发现 MySQL `DATETIME` 秒级存储与应用微秒比较在到期边界不一致。统一 UTC 时钟到数据库存储精度，复测 14 项全通过。
 
 在交互式 Windows 终端设置 `TF_ENV_FILE` 指向隔离测试库配置后，运行 `python -m app.cli bootstrap-admin`，依次输入合成用户名、邮箱及两次密码。两次密码均未回显，命令退出码为 0，返回“管理员初始化完成”。重跑同一初始化和拒绝提升普通账号由 MySQL 测试覆盖。
+
+### 浏览器与完整启停
+
+1. 在 Windows PowerShell 5.1 执行 `Start-TestFusion.ps1 -TestDatabase`。两个前端构建通过，API 与两端同源代理均返回数据库就绪，修订为 `0001_phase1`。
+2. 用 `E:\python\python3.10\python.exe` 运行 `E:\TestFusion AI\scripts\phase1_browser_e2e.py`。Chrome 158.0.8127.38 最终 14 通过、0 失败、0 跳过。覆盖注册和邮箱登录、普通账号访问管理端的 403、两个入口共 34 个菜单、工作台空态、角色总览、主题、个人中心、刷新和回退、退出并复用旧 Cookie 的 401。
+3. 通过用户端 API 代理注册并登录合成账号，记录账号 ID 和会话。在原生 PowerShell 5.1 执行 `Stop-TestFusion.ps1`。3307、8000、5173、5174 经 TCP 探测全部关闭，原 MySQL80 3306 仍可连接。再次 `Start-TestFusion.ps1 -TestDatabase` 后，同一会话可读取账号，退出导致旧会话返回 401，随后同一账号重新登录成功。
+
+在首次整套启停和浏览器验收中修复了 Vite 进程身份记录、提交登录后 Vue 路由切换、浏览器测试的回环解析和 Cookie 路径。上述记录均为修复后的复测结果。浏览器测试仅在隔离测试库写入合成账号。
+
+交付时停止测试环境，并用本机 Windows 用户在 PowerShell 5.1 执行 `E:\TestFusion AI\scripts\Start-TestFusion.ps1`。体验库 `testfusion_ai` 修订为 `0001_phase1`、账号数为 0。用户端及管理端首页 HTTP 200，5173、5174 的同源代理和 8000 的直接 API 共 3/3 就绪。
+
+## 阶段 2 · 用户列表（2026-11-30）
+
+- 后端虚拟环境在 `testfusion_ai_test` 使用 `TF_TEST_MYSQL=1` 执行 `python -m pytest -q`，15 通过、0 失败。覆盖搜索、排序、分页、参数异常、响应字段和 401/403。仍有 1 条 Starlette 测试依赖弃用提示。
+- 管理端 `npm.cmd run build` 通过。重启当前测试配置后，用户端、管理端和直连 API 共 3/3 就绪，数据库修订 `0001_phase1`。
+- Chrome 158 执行 `E:\TestFusion AI\scripts\phase1_browser_e2e.py`，15 通过、0 失败。覆盖管理端真实用户搜索、无匹配结果、清除搜索和普通账号拒绝访问。
+
+## 阶段 2 · 账号创建与密码重置（2026-11-30）
+
+- 后端虚拟环境在 `testfusion_ai_test` 执行 `TF_TEST_MYSQL=1` 下的 `python -m pytest -q`，17 通过、0 失败。覆盖新建、重复账号、权限、CSRF、禁止重置管理员、重置后两个旧会话失效、新旧密码验证和审计记录。
+- Windows PowerShell 5.1 执行 `Stop-TestFusion.ps1`、`Start-TestFusion.ps1 -TestDatabase`。两个前端构建通过，直接 API 与两端代理均就绪，MySQL 修订 `0001_phase1`。
+- Chrome 158 执行 `E:\TestFusion AI\scripts\phase1_browser_e2e.py`，16 通过、0 失败。通过管理端创建合成账号、登录、重置后验证旧会话及旧密码失效，再用新密码登录。
+
+## 单请求接口调试（2026-11-30）
+
+- 后端虚拟环境指向 `testfusion_ai_test`，启用真实 MySQL 和独立回环演示服务后运行 `python -m pytest -q`，44 通过、0 失败、0 跳过。覆盖受限请求输入、登录、来源和 CSRF、配置开关、真实回环 HTTP、超时、响应上限和逐条断言。有 1 条已有的 Starlette 测试依赖弃用提示。
+- 执行 `Start-TestFusion.ps1 -TestDatabase` 后两端构建成功，直接 API 与两端代理均就绪，MySQL 修订 `0001_phase1`。演示端口 8001 就绪，直接访问演示数据路径返回 403。
+- Chrome 158 运行 `E:\TestFusion AI\scripts\phase1_browser_e2e.py`，17 通过、0 失败。页面实测 GET 200 和 JSON 断言通过、GET 404 触发断言失败、POST 201 创建后从同一账号查询成功，另一账号访问该演示记录返回 404。
+- 复测 `Stop-TestFusion.ps1` 释放 8001，再次启动测试配置后演示服务和两个前端恢复就绪。
+- 旧代理前缀会拦截 `/api-tests` 直达与刷新。代理规则已按 `/api` 路径段匹配，浏览器回归包含直达和刷新测试。
+
+## 接口工作区和个人 AI 配置（2026-11-30）
+
+按用户要求，本轮只交付代码和迁移，构建、启动、数据库升级、浏览器操作、模型连接与功能测试留给用户验收。使用步骤见 [README](../README.md)。
+
+用户运行 `Start-TestFusion.ps1 -TestDatabase` 时，`vue-tsc` 在 `ApiTestPage.vue` 合并断言处返回 `TS2589`，因此启动脚本退出。已修改触发递归类型展开的响应式声明，复测由用户执行。
+
+## 接口测试完整工作台（2026-11-30）
+
+本轮按用户要求只交付代码和验收步骤。构建、前后端启动、MySQL 迁移、浏览器用例、目标 HTTP 和模型调用均待用户运行，本轮暂无通过或失败计数。
+
+- 新增 `test_api_workbench.py`，覆盖导入和凭证去除、OpenAPI 常规及缺参样例、目标和路径约束、变量覆盖、AI 草稿校验、会话/来源/CSRF 及错误输入。执行器单元用例以替换传输层观察请求，实际运行由下一项覆盖。
+- `phase1_browser_e2e.py` 已更新单请求用例，并新增测试库下的场景传递、数据集两行批量、结果验证和跨账号读取/执行拒绝。目标仅为项目自带的回环演示服务。
+- 手工验收可按 [README](../README.md#接口测试体验) 逐步完成。自动化可在后端虚拟环境执行 `python -m pytest -q tests/test_api_workbench.py`。启用测试配置且已安装 Playwright 时，可运行 `E:\TestFusion AI\scripts\phase1_browser_e2e.py`。
+- 真实服务需要已授权的目标与账号。AI 验收还需要有效的个人模型配置及支持 JSON 输出的模型。
+
+完整 URL 与剪贴板回归用例已加入。覆盖无查询参数的 URL、输入带查询串的 URL 自动填表、粘贴并修改 cURL 请求头、URL 与授权目标不匹配。浏览器用例的 HTTP 请求只面向本机演示服务。本次按用户要求未运行构建、启动或测试。
+
+新增整段剪贴板格式、凭证变为变量引用、独立导入头与体后手动补行、区分请求体和响应文本的回归。本轮按用户要求未启动服务或运行构建与测试。
+
+新增公网 HTTP 目标配置校验用例，覆盖显式开启、固定 IPv4、账号隔离、方法及路径，并补充受保护地址和端口断言。用例只解析配置。本轮未运行测试或调用公网接口。
+
+新增链路步骤数量、旧提取规则兼容、敏感提取和工作台浏览器验收用例。浏览器用例覆盖两个请求标签、链路从创建到变量传递、逐步响应和当前请求进入 AI 分析。链路验收目标为本机演示服务，AI 功能用例进入模型选择页。按用户要求，本轮未运行构建、启动、测试或模型调用。
+
+更新公开地址的回归覆盖。HTTP/HTTPS 分别检查原协议、DNS 固定及参数传递，验证混合内外网 DNS 结果及非匿名请求的拒绝。浏览器回归在客户端捕获公开访问请求，随后以本机演示服务验证原入口。按用户要求，本轮未执行构建、启动、测试或请求百度。

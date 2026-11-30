@@ -60,3 +60,21 @@
 | `login_logs`、`audit_logs` | 可选用户外键、结果或事件、请求标识和时间，为登录、注册、初始化管理员和退出提供记录 |
 
 注册开关当前从本地配置读取。`system_configs`、审核和可配置权限在阶段 2 实现。
+
+## 提前实现的个人接口工作区与模型配置
+
+迁移链从 `0001_phase1` 升级到 `0002_api_workspace`、`0003_ai_models`。`api_workspace_cases` 保存请求和断言，`api_workspace_scenarios` 保存有序用例及字段提取，`api_workspace_runs` 保存按次执行的名称与结果快照。历史快照保留当时名称和断言结果。`ai_model_configs` 保存供应商、模型 ID、加密后的 API Key 和上次连接验证状态。四表均以用户 ID 确定归属。
+
+### `0004_api_workbench`
+
+| 表 | 新增或扩展 |
+| --- | --- |
+| `api_collections`、`api_folders` | 账号下的集合及其一级目录，范围内名称唯一 |
+| `api_workspace_cases` | 集合、目录外键，可选的接口文档字段摘要，最近运行结果及时间。请求 JSON 可保存完整 URL 的 `origin` |
+| `api_environments`、`api_workspace_variables` | 账号和可选授权目标，变量按环境密钥加密 |
+| `api_datasets` | 账号、名称和相同字段的标量数据行 |
+| `api_workspace_scenarios`、`api_workspace_runs` | 场景失败策略、运行环境名称、支持无用例或场景来源的调试快照 |
+| `api_batch_jobs`、`api_batch_results` | 账号任务、计划和数据行快照、状态、领取令牌与时限。结果以任务、行和步骤为复合主键 |
+| `api_bug_drafts` | 账号、脱敏执行证据、来源标识，账号与来源唯一 |
+
+删除集合或目录时保留用例。工作区执行快照保留历史请求与响应证据。迁移对分步执行的 MySQL DDL 检查对象是否存在，旧用例、场景、运行记录和模型配置继续使用。

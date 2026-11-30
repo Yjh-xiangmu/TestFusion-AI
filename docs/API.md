@@ -50,3 +50,52 @@
 - `GET /health/live` 验证 API 可响应。`GET /health/ready` 同时验证数据库连接和 Alembic 版本。
 
 阶段 1 用户名为 3–32 个英文字母、数字、下划线、句点或连字符，首字符为英文字母或数字。用户名和邮箱以小写保存。注册密码为 12–128 个字符。`LOGIN_RATE_LIMITED` 返回 429 和 `Retry-After`。正常的就绪响应带 `status: ready`、`database: ready` 及 `revision: 0001_phase1`。
+
+## 阶段 2 · 用户列表
+
+`GET /api/v1/admin/users` 仅供已登录管理员调用。`page` 默认 1，范围 1–1,000,000。`page_size` 默认 20，上限 100。可选 `q` 最长 254 字符，按用户名或邮箱做不区分大小写的字面子串查找。
+
+响应包含 `items`、`total`、`page`、`page_size`。结果按账号 ID 降序，每项返回 `id`、`username`、`email`、`roles`、`created_at`、`status`。未登录返回 401，普通用户返回 403，参数越界返回 422。
+
+## 阶段 2 · 新建用户和密码重置
+
+- `POST /api/v1/admin/users` 接收 `username`、`email`、`password`，创建普通成员并返回用户列表字段及 201。用户名或邮箱重复返回 409。
+- `POST /api/v1/admin/users/{user_id}/reset-password` 接收 `password`。成功返回 204，立即撤销该成员所有会话。账号不存在返回 404，目标并非普通成员或新密码与当前密码相同返回 409。
+
+这两个操作都要求管理员会话、允许的 `Origin` 和当前会话的 `X-CSRF-Token`。密码为 12–128 个字符，写入时使用 Argon2id。
+
+## 接口测试 · 单请求调试
+
+允许已登录用户通过 `GET /api/v1/api-tests/targets` 获取本机演示目标。测试环境返回 `local-demo`，体验环境默认返回空列表。
+
+`POST /api/v1/api-tests/run` 要求已登录、来源通过校验且携带 `X-CSRF-Token`。请求包括目标、方法、路径，可选参数、请求头、JSON 请求体和断言。测试目标只开放 `GET /items/{id}` 与 `POST /items`。结构校验异常返回 422。响应包含 `status`、`status_code`、`duration_ms`、`content_type`、`body`、`body_truncated`、`error` 和 `assertions`。`completed` 表示未配置断言且收到了响应，`passed` 或 `failed` 对应断言结果，`error` 表示传输失败。
+
+## 个人接口工作区
+
+以下路径使用 `/api/v1/api-tests` 前缀。资源按账号归属校验，跨账号的对象 ID 返回 404。修改与运行请求需要同源和会话 CSRF。原 `/targets`、`/run` 继续提供早期的演示调试契约。
+
+| 路径 | 当前契约 |
+| --- | --- |
+| `GET /workspace`、`GET /library` | 个人用例、场景、最新记录。目标、集合、目录、环境、脱敏变量和数据集摘要由 `library` 返回 |
+| `POST /collections`、`/folders`、`/environments`、`/datasets` | 新建对应资源。带 ID 支持 `PUT`、`DELETE`，数据集还可 `GET` 行数据 |
+| `PUT /variables` | 保存工作区变量。环境变量随环境维护。已存敏感变量在保持原名时省略 `value` 即保留 |
+| `POST /datasets/parse` | 解析 CSV 或 JSON 数组，返回预览行，格式错误返回 422 |
+| `POST /import` | 提交 `format`、`text`，预览浏览器请求、cURL、Swagger/OpenAPI JSON 或 Postman 集合。`headers` 和 `body` 分别解析请求头片段和 JSON 请求体片段。导入阶段只解析文本 |
+| `POST /ai-drafts` | 提交 `model_config_id`、`request`、`evidence`、`share_metadata: true` 及可选 `objective`。返回 `summary`、`notes`、`drafts`，草稿包含字段变更及鉴权处理标记 |
+| `POST /cases`、`/cases/adopt`、`/scenarios` | 保存请求或最多 30 步的链路。`adopt` 接收最多 24 个已审核用例，按集合、目录、名称和请求去重。带 ID 的用例与链路支持 `PUT`、`DELETE` |
+| `POST /debug`、`/cases/{id}/run`、`/scenarios/{id}/run` | 执行当前请求或已保存配置。可提交 `environment_id`、`timeout_ms` 及非敏感 `variables`。`/debug` 也支持 `public_read: true` 以发送单次匿名公开 HTTP/HTTPS 请求。返回 `RunRecord` |
+| `GET /runs?before={id}` | 按 ID 倒序分页，每页最多 30 条 |
+| `GET/POST /jobs`、`GET /jobs/{id}` | 创建返回 202。选择集合、用例列表或场景之一，可配数据集、环境、总时限和失败策略。详情按 `offset` 分页返回步骤 |
+| `POST /jobs/{id}/cancel`、`GET /jobs/{id}/report` | 取消剩余步骤。完整 JSON 报告包含真实结果和行号 |
+| `GET/POST /bug-drafts`、`DELETE /bug-drafts/{id}` | 从已收到 HTTP 响应的失败步骤保存草稿证据。批量结果需同时提供行号与步骤号 |
+| `POST /exports/pytest` | 选择 `case_id` 或 `collection_id`，获得调用本机平台执行器的 Python 脚本 |
+
+已授权请求支持路径占位符、查询、请求头、JSON、表单和原文。请求的 `extract` 支持 JSON 字段和响应头，场景还可追加提取规则。场景的 `failure_policy` 默认 `stop`，可选 `continue`。响应证据记录实际状态、字节数、耗时、断言、脱敏请求、响应头、脱敏响应体和变量来源。
+
+链路步骤以 `case_id` 引用已保存请求，可使用 `extraction_rules` 配置来源、字段、变量名和敏感标记。之前保存的 `extract` 和 `extract_headers` 映射继续有效。
+
+完整 URL 在请求结构中拆为可选的 `origin`、`path` 和 `query`。`origin` 包含 HTTP(S) 协议、域名或 IPv4 与可选端口。授权执行时，`origin` 须与目标地址相符。开启 `public_read` 的单次调试按地址的原协议发送 GET 或 HEAD，请求使用默认端口和公网 IPv4，不引用环境凭证与变量。
+
+## 个人 AI 模型配置
+
+`GET`、`POST /api/v1/ai/model-configs` 查询或新增配置，`PATCH`、`DELETE /api/v1/ai/model-configs/{id}` 修改或删除。`POST /api/v1/ai/model-configs/{id}/verify` 执行用户触发的官方模型目录校验。新增提交 `name`、`provider`、`model_id`、`api_key`。已有配置可修改名称、模型 ID 和密钥。响应通过 `has_key` 显示密钥是否已配置，并记录最近验证结果。写入、执行、验证和导入要求登录、允许来源和会话 CSRF。

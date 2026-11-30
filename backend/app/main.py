@@ -8,11 +8,23 @@ from sqlalchemy.exc import SQLAlchemyError
 from starlette.exceptions import HTTPException
 
 from .api import ApiError, router
+from .ai_config import router as ai_config_router
+from .api_ai_drafts import router as api_ai_drafts_router
+from .api_jobs import router as api_jobs_router
+from .api_library import router as api_library_router
+from .api_reports import router as api_reports_router
+from .api_workspace import router as api_workspace_router
 from .config import DatabaseConfigurationError
 
 
 app = FastAPI(title="TestFusion AI", version="0.1.0", docs_url=None, redoc_url=None)
 app.include_router(router)
+app.include_router(ai_config_router)
+app.include_router(api_workspace_router)
+app.include_router(api_library_router)
+app.include_router(api_jobs_router)
+app.include_router(api_reports_router)
+app.include_router(api_ai_drafts_router)
 logger = logging.getLogger("testfusion.api")
 
 
