@@ -47,8 +47,14 @@ def api_error(request: Request, error: ApiError) -> JSONResponse:
 
 
 @app.exception_handler(RequestValidationError)
-def validation_error(request: Request, _: RequestValidationError) -> JSONResponse:
-    return api_error(request, ApiError(422, "VALIDATION_ERROR", "提交的内容格式有误，请检查必填项和输入长度。"))
+def validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
+    details = []
+    for item in exc.errors()[:3]:
+        loc = ".".join(str(part) for part in item.get("loc", ()) if part != "body")
+        msg = str(item.get("msg", "")).removeprefix("Value error, ")
+        details.append(f"{loc}: {msg}" if loc else msg)
+    hint = f"（{'；'.join(details)}）" if details else ""
+    return api_error(request, ApiError(422, "VALIDATION_ERROR", f"提交的内容格式有误{hint}"))
 
 
 @app.exception_handler(SQLAlchemyError)

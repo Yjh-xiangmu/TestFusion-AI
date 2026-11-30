@@ -43,7 +43,6 @@ def path_segments(path: str, *, pattern: bool = False) -> list[str]:
     if path == '/':
         return []
     parts = path[1:].split('/')
-    # A trailing slash is meaningful to the target service.
     for part in parts[:-1] if parts[-1] == '' else parts:
         if part in {'.', '..'} or not (SEGMENT.fullmatch(part) or (pattern and ROUTE_SLOT.fullmatch(part))):
             raise ValueError('path contains a forbidden segment')
@@ -107,9 +106,12 @@ class ExecutionTarget:
     grants: tuple[RouteGrant, ...]
     demo: bool = False
     public_read: bool = False
+    local_send: bool = False
 
     def permits(self, method: str, path: str) -> bool:
         parts = path_segments(path)
+        if self.local_send:
+            return True
         for route in self.grants:
             if method != route.method:
                 continue
@@ -158,12 +160,7 @@ def allowed_targets(owner_id: int) -> dict[str, ExecutionTarget]:
     return targets
 
 
-def resolve_public_read(origin: str, method: HttpMethod, path: str, timeout: float) -> ExecutionTarget:
-    parsed = urlsplit(origin)
-    host = parsed.hostname
-    if parsed.scheme not in {'http', 'https'} or not host or parsed.port is not None or method not in {'GET', 'HEAD'}:
-        raise TargetPolicyError('直接发送支持公开 HTTP 或 HTTPS 的 GET、HEAD 请求和默认端口。')
-    path_segments(path)
+def resolve_public_address(host: str, timeout: float) -> IPv4Address:
     try:
         addresses = [IPv4Address(host)]
     except AddressValueError:
@@ -176,8 +173,52 @@ def resolve_public_read(origin: str, method: HttpMethod, path: str, timeout: flo
         except DNSException:
             raise TargetPolicyError('无法解析该公开地址的 IPv4。') from None
     if not addresses or any(not item.is_global or item.is_reserved or item.is_multicast for item in addresses):
-        raise TargetPolicyError('该地址解析到非公网地址，请使用授权测试目标。')
+        raise TargetPolicyError('这个地址指向本机或内网。请使用已授权的内网测试服务。')
+    return addresses[0]
+
+
+def resolve_public_read(origin: str, method: HttpMethod, path: str, timeout: float) -> ExecutionTarget:
+    parsed = urlsplit(origin)
+    host = parsed.hostname
+    if parsed.scheme not in {'http', 'https'} or not host or parsed.port is not None or method not in {'GET', 'HEAD'}:
+        raise TargetPolicyError('公开只读请求支持 HTTP 或 HTTPS 的 GET、HEAD 和默认端口。')
+    path_segments(path)
+    address = resolve_public_address(host, timeout)
     return ExecutionTarget(
-        'unconfigured', '公开 URL', origin, f'{parsed.scheme}://{addresses[0]}', parsed.netloc,
+        'unconfigured', '公开 URL', origin, f'{parsed.scheme}://{address}', parsed.netloc,
         host if parsed.scheme == 'https' else None, (RouteGrant(method=method, path=path),), public_read=True,
+    )
+
+
+def resolve_local_send(origin: str, timeout: float = 5.0) -> ExecutionTarget:
+    try:
+        origin = canonical_origin(origin)
+    except ValueError:
+        raise TargetPolicyError('请输入有效的 HTTP 或 HTTPS 地址。') from None
+    parsed = urlsplit(origin)
+    host = (parsed.hostname or '').lower()
+    port = parsed.port if parsed.port is not None else (443 if parsed.scheme == 'https' else 80)
+
+    is_loopback = host == 'localhost' or host.endswith('.localhost')
+    if not is_loopback:
+        try:
+            is_loopback = IPv4Address(host).is_loopback
+        except AddressValueError:
+            is_loopback = False
+    if is_loopback and port in PROTECTED_PORTS:
+        raise TargetPolicyError('不能直接请求 TestFusion 平台自身端口（3306/3307/5173/5174/8000/8001）。')
+
+    if get_settings().api_test_allow_private_direct:
+        return ExecutionTarget(
+            'unconfigured', '直接请求', origin, origin, parsed.netloc,
+            host if parsed.scheme == 'https' else None, (), local_send=True,
+        )
+
+    if parsed.port is not None and parsed.port < 1024:
+        raise TargetPolicyError('该端口需要使用已授权的测试服务。')
+    address = resolve_public_address(host, timeout)
+    suffix = f':{parsed.port}' if parsed.port is not None else ''
+    return ExecutionTarget(
+        'unconfigured', '手动请求', origin, f'{parsed.scheme}://{address}{suffix}', parsed.netloc,
+        host if parsed.scheme == 'https' else None, (), local_send=True,
     )

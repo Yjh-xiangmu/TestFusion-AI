@@ -1,16 +1,21 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { Braces, Copy, Terminal } from '@lucide/vue'
+import { Bug, Copy } from '@lucide/vue'
 import { outcomeLabels, type RunResult } from './apiWorkspace'
 
-const props = defineProps<{ result?: RunResult; running?: boolean }>()
-const views = [
-  { id: 'body', label: '响应体' }, { id: 'headers', label: '响应头' },
-  { id: 'assertions', label: '断言' }, { id: 'variables', label: '提取变量' }, { id: 'request', label: '实际请求' },
-] as const
-const view = ref<typeof views[number]['id']>('body')
+const props = defineProps<{
+  result?: RunResult
+  running?: boolean
+  canDraftBug?: boolean
+  busy?: boolean
+}>()
+
+const emit = defineEmits<{ createBug: [] }>()
+
+const view = ref<'body' | 'headers' | 'assertions' | 'variables' | 'request'>('body')
 const copyNotice = ref('')
-const body = computed(() => {
+
+const formattedBody = computed(() => {
   const content = props.result?.body || ''
   if (!props.result?.body_truncated && content) {
     try { return JSON.stringify(JSON.parse(content), null, 2) } catch { return content }
@@ -18,104 +23,217 @@ const body = computed(() => {
   return content
 })
 
+const isJsonBody = computed(() => {
+  if (!formattedBody.value || props.result?.body_truncated) return false
+  try { JSON.parse(formattedBody.value); return true } catch { return false }
+})
+
+function escapeHtml(raw: string) {
+  return raw.replace(/&/g, '&').replace(/</g, '<').replace(/>/g, '>').replace(/"/g, '"')
+}
+
+const highlightedBody = computed(() => {
+  const safe = escapeHtml(formattedBody.value)
+  if (!isJsonBody.value) return safe
+  return safe.replace(
+    /("(\\u[a-zA-Z0-9]{4}|\\[^u]|[^\\]|[^&])*?"(\s*:)?|\b(true|false|null)\b|-?\d+(?:\.\d*)?(?:[eE][+\-]?\d+)?)/g,
+    match => {
+      let cls = 'jn'
+      if (match.startsWith('"')) cls = match.endsWith(':') ? 'jk' : 'js'
+      else if (match === 'true' || match === 'false') cls = 'jb'
+      else if (match === 'null') cls = 'jl'
+      return `<span class="${cls}">${match}</span>`
+    },
+  )
+})
+
+const assertionStats = computed(() => {
+  const list = props.result?.assertions ?? []
+  const passed = list.filter(item => item.passed).length
+  return { passed, total: list.length, hasFailure: passed < list.length }
+})
+
+const extractedCount = computed(() => Object.keys(props.result?.extracted ?? {}).length)
+
+const statusTone = computed(() => {
+  const code = props.result?.status_code
+  if (code === null || code === undefined) return 'red'
+  if (code < 300) return 'teal'
+  if (code < 500) return 'amber'
+  return 'red'
+})
+
+const sizeText = computed(() => {
+  const bytes = props.result?.response_bytes
+  if (bytes === null || bytes === undefined) return '未知'
+  return bytes >= 1024 ? (bytes / 1024).toFixed(2) + ' KB' : bytes + ' B'
+})
+
 function display(value: unknown) {
   return typeof value === 'string' ? value : JSON.stringify(value) ?? '—'
 }
 
+const kindLabels: Record<string, string> = {
+  status: 'HTTP 状态码',
+  duration: '响应耗时',
+  text: '包含文本',
+  json_field: 'JSON 字段',
+}
+
 async function copyBody() {
-  if (!body.value) return
+  if (!formattedBody.value) return
   try {
-    await navigator.clipboard.writeText(body.value)
-    copyNotice.value = '已复制已脱敏的响应。'
+    await navigator.clipboard.writeText(formattedBody.value)
+    copyNotice.value = '已复制响应正文'
   } catch {
-    copyNotice.value = '无法访问剪贴板，可选择正文复制。'
+    copyNotice.value = '剪贴板不可用，请手动选中复制'
   }
+  window.setTimeout(() => { copyNotice.value = '' }, 2200)
 }
 </script>
 
 <template>
-  <section class="surface response" role="region" aria-label="请求结果" :aria-busy="running">
-    <header class="response-head">
-      <h2><Braces :size="18" aria-hidden="true" /> 请求结果</h2>
-      <span v-if="result && !running" class="result-state" :data-state="result.status" role="status" aria-label="测试结果">
-        {{ outcomeLabels[result.status] }}
-      </span>
-    </header>
-    <p v-if="running" class="response-empty" role="status">正在等待测试服务响应…</p>
-    <template v-else-if="result">
-      <p v-if="result.error" class="response-error" role="alert">{{ result.error }}</p>
-      <dl class="response-metrics">
-        <div><dt>HTTP</dt><dd>{{ result.status_code ?? '—' }}</dd></div>
-        <div><dt>耗时</dt><dd>{{ result.duration_ms }} ms</dd></div>
-        <div><dt>响应大小</dt><dd>{{ result.response_bytes === null || result.response_bytes === undefined ? '未知' : result.response_bytes + ' B' }}</dd></div>
-      </dl>
-      <div class="response-tabs" role="group" aria-label="响应视图">
-        <button v-for="item in views" :key="item.id" type="button" :aria-pressed="view === item.id" @click="view = item.id; copyNotice = ''">{{ item.label }}</button>
+  <section class="resp-pane" role="region" aria-label="响应结果" :aria-busy="running">
+    <div class="resp-strip">
+      <div v-if="running" class="ctx-group">
+        <span class="api-pill blue"><span class="api-dot"></span>正在发送请求…</span>
       </div>
-      <div v-if="view === 'body'">
-        <div class="body-tools">
-          <span>{{ result.content_type || '正文' }}</span>
-          <button v-if="body" type="button" class="button secondary" @click="copyBody"><Copy :size="14" aria-hidden="true" /> 复制</button>
+      <template v-else-if="result">
+        <div class="ctx-group" style="font-size:12.5px;">
+          <span class="api-pill" :class="statusTone">
+            <span class="api-dot"></span>
+            {{ result.status_code !== null ? 'HTTP ' + result.status_code : outcomeLabels[result.status] }}
+          </span>
+          <span style="color:var(--muted);">耗时 <strong>{{ result.duration_ms }} ms</strong></span>
+          <span style="color:var(--muted);">大小 <strong>{{ sizeText }}</strong></span>
+          <span v-if="assertionStats.total" class="api-pill" :class="assertionStats.hasFailure ? 'red' : 'teal'">
+            断言 {{ assertionStats.passed }}/{{ assertionStats.total }} {{ assertionStats.hasFailure ? '失败' : '通过' }}
+          </span>
+          <span v-else class="api-pill" :class="result.status === 'completed' ? 'teal' : 'red'">
+            {{ outcomeLabels[result.status] }}
+          </span>
         </div>
-        <p v-if="result.body_truncated" class="response-note">响应超出预览上限，已显示可保留的内容。</p>
-        <pre aria-label="响应正文" tabindex="0">{{ body || '无响应正文' }}</pre>
-        <p v-if="copyNotice" class="response-note" role="status">{{ copyNotice }}</p>
-      </div>
-      <dl v-else-if="view === 'headers' && result.response_headers?.length" class="response-list">
-        <div v-for="(item, index) in result.response_headers" :key="index"><dt>{{ item.name }}</dt><dd>{{ item.value }}</dd></div>
-      </dl>
-      <ul v-else-if="view === 'assertions' && result.assertions.length" class="assertions">
-        <li v-for="(item, index) in result.assertions" :key="index">
-          <strong :data-pass="item.passed">{{ item.passed ? '通过' : '失败' }} · {{ item.field || ({ status: 'HTTP 状态码', duration: '耗时', text: '响应文本', json_field: 'JSON 字段' })[item.kind] }}</strong>
-          <span>预期 {{ display(item.expected) }} · 实际 {{ display(item.actual) }}</span>
-          <span>{{ item.message }}</span>
-        </li>
-      </ul>
-      <div v-else-if="view === 'variables'" class="api-stack">
-        <template v-if="result.variables_used?.length">
-          <h3>本次使用的变量</h3>
-          <dl class="response-list"><div v-for="item in result.variables_used" :key="item.name">
-            <dt>{{ item.name }}</dt><dd>{{ item.source }}{{ item.secret ? ' · 敏感值' : '' }}</dd>
-          </div></dl>
-        </template>
-        <template v-if="result.extracted && Object.keys(result.extracted).length">
-          <h3>响应中提取的变量</h3>
-          <dl class="response-list"><div v-for="(value, name) in result.extracted" :key="name"><dt>{{ name }}</dt><dd>{{ display(value) }}</dd></div></dl>
-        </template>
-        <p v-else-if="!result.variables_used?.length" class="response-note">本次执行未引用或提取变量。</p>
-      </div>
-      <template v-else-if="view === 'request' && result.actual_request">
-        <pre aria-label="实际请求">{{ result.actual_request.method }} {{ result.actual_request.url }}
-{{ result.actual_request.headers.map(item => item.name + ': ' + item.value).join('\n') }}
-
-{{ result.actual_request.body }}</pre>
+        <button v-if="canDraftBug && result.status === 'failed' && result.status_code !== null"
+          type="button" class="api-btn danger sm" :disabled="busy" @click="emit('createBug')">
+          <Bug :size="14" aria-hidden="true" /> 失败一键转 Bug 草稿
+        </button>
       </template>
-      <p v-else class="response-note">本次执行暂无此项记录。</p>
+      <div v-else class="ctx-group">
+        <span class="api-pill neutral">等待发送</span>
+        <span style="font-size:12px;color:var(--muted);">填写接口地址与参数后点击上方「发送」查看实时响应</span>
+      </div>
+    </div>
+
+    <template v-if="result && !running">
+      <div class="sub-tabs" role="group" aria-label="响应视图">
+        <button type="button" class="sub-tab" :class="{ active: view === 'body' }" @click="view = 'body'">Body</button>
+        <button type="button" class="sub-tab" :class="{ active: view === 'headers' }" @click="view = 'headers'">
+          Headers <span v-if="result.response_headers?.length" class="sub-cnt">{{ result.response_headers.length }}</span>
+        </button>
+        <button type="button" class="sub-tab" :class="{ active: view === 'assertions' }" @click="view = 'assertions'">
+          断言详情 <span v-if="assertionStats.total" class="sub-cnt">{{ assertionStats.passed }}/{{ assertionStats.total }}</span>
+        </button>
+        <button type="button" class="sub-tab" :class="{ active: view === 'variables' }" @click="view = 'variables'">
+          提取变量 <span v-if="extractedCount" class="sub-cnt">{{ extractedCount }}</span>
+        </button>
+        <button type="button" class="sub-tab" :class="{ active: view === 'request' }" @click="view = 'request'">实际请求</button>
+      </div>
+
+      <div class="resp-body">
+        <div v-if="result.error" class="info-box amber" style="margin-bottom:10px;" role="alert">{{ result.error }}</div>
+
+        <template v-if="view === 'body'">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:7px;">
+            <span style="font-size:11.5px;color:var(--subtle);">{{ result.content_type || '响应正文' }}{{ result.body_truncated ? '（已截断预览）' : '' }}</span>
+            <div class="ctx-group">
+              <span v-if="copyNotice" style="font-size:11.5px;color:var(--teal);">{{ copyNotice }}</span>
+              <button v-if="formattedBody" type="button" class="api-btn secondary xs" @click="copyBody">
+                <Copy :size="12" aria-hidden="true" /> 复制正文
+              </button>
+            </div>
+          </div>
+          <pre v-if="formattedBody" class="json-pre" tabindex="0" v-html="highlightedBody"></pre>
+          <p v-else style="font-size:12.5px;color:var(--subtle);">无响应正文</p>
+        </template>
+
+        <template v-else-if="view === 'headers'">
+          <table v-if="result.response_headers?.length" class="kv-table">
+            <thead><tr><th style="width:210px;">Header</th><th>值</th></tr></thead>
+            <tbody>
+              <tr v-for="(item, index) in result.response_headers" :key="index">
+                <td class="mono">{{ item.name }}</td>
+                <td class="mono" style="word-break:break-all;">{{ item.value }}</td>
+              </tr>
+            </tbody>
+          </table>
+          <p v-else style="font-size:12.5px;color:var(--subtle);">无响应头记录</p>
+        </template>
+
+        <template v-else-if="view === 'assertions'">
+          <table v-if="result.assertions.length" class="kv-table">
+            <thead><tr><th style="width:68px;">结果</th><th style="width:110px;">目标</th><th>字段</th><th>期望值</th><th>实际值</th><th>说明</th></tr></thead>
+            <tbody>
+              <tr v-for="(item, index) in result.assertions" :key="index">
+                <td><span class="api-pill" :class="item.passed ? 'teal' : 'red'" style="font-size:11px;">{{ item.passed ? '通过' : '失败' }}</span></td>
+                <td>{{ kindLabels[item.kind] ?? item.kind }}</td>
+                <td class="mono">{{ item.field || '—' }}</td>
+                <td class="mono">{{ display(item.expected) }}</td>
+                <td class="mono" :style="{ fontWeight: 650, color: item.passed ? 'var(--teal)' : 'var(--red)' }">{{ display(item.actual) }}</td>
+                <td style="color:var(--muted);">{{ item.message }}</td>
+              </tr>
+            </tbody>
+          </table>
+          <p v-else style="font-size:12.5px;color:var(--subtle);">当前接口未配置断言规则。</p>
+        </template>
+
+        <template v-else-if="view === 'variables'">
+          <div class="api-stack">
+            <div v-if="extractedCount">
+              <strong style="font-size:12.5px;display:block;margin-bottom:6px;">本次提取的临时变量（已自动写入当前会话，后续接口可直接引用）</strong>
+              <table class="kv-table">
+                <thead><tr><th style="width:190px;">变量名</th><th>提取值</th></tr></thead>
+                <tbody>
+                  <tr v-for="(val, name) in result.extracted" :key="name">
+                    <td class="mono" style="font-weight:700;color:var(--accent-text);" v-text="'{{' + name + '}}'"></td>
+                    <td class="mono" style="word-break:break-all;">{{ display(val) }}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <div v-if="result.variables_used?.length">
+              <strong style="font-size:12.5px;display:block;margin-bottom:6px;">本次请求引用的变量</strong>
+              <table class="kv-table">
+                <thead><tr><th style="width:190px;">变量名</th><th>来源</th><th>类型</th></tr></thead>
+                <tbody>
+                  <tr v-for="item in result.variables_used" :key="item.name">
+                    <td class="mono">{{ item.name }}</td>
+                    <td>{{ item.source }}</td>
+                    <td><span class="api-pill" :class="item.secret ? 'amber' : 'neutral'" style="font-size:11px;">{{ item.secret ? '敏感值' : '明文' }}</span></td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <p v-if="!extractedCount && !result.variables_used?.length" style="font-size:12.5px;color:var(--subtle);">本次请求未引用或提取变量。</p>
+          </div>
+        </template>
+
+        <template v-else>
+          <template v-if="result.actual_request">
+            <div style="margin-bottom:8px;">
+              <span class="method-badge" :data-method="result.actual_request.method" style="margin-right:6px;">{{ result.actual_request.method }}</span>
+              <code class="mono" style="font-size:12px;word-break:break-all;">{{ result.actual_request.url }}</code>
+            </div>
+            <pre class="json-pre" style="margin-bottom:8px;">{{ result.actual_request.headers.map(h => h.name + ': ' + h.value).join('\n') || '(无请求头)' }}</pre>
+            <pre v-if="result.actual_request.body" class="json-pre">{{ result.actual_request.body }}</pre>
+          </template>
+          <p v-else style="font-size:12.5px;color:var(--subtle);">无实际请求记录。</p>
+        </template>
+      </div>
     </template>
-    <div v-else class="response-empty"><Terminal :size="26" aria-hidden="true" /> 发送请求后查看响应和断言结果。</div>
+
+    <div v-else-if="!running" class="wb-empty">
+      <strong>尚未发送请求</strong>
+      <p>在上方填写 URL、参数、请求头或 JSON 请求体后点击「发送」；若配置了「后置提取」，提取出的 Token/ID 会自动写入变量作用域供后续接口复用。</p>
+    </div>
   </section>
 </template>
-
-<style scoped>
-.response { min-width: 0; padding: 17px; }
-.response-head, .body-tools { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
-h2 { display: flex; align-items: center; gap: 8px; font-size: 16px; }
-.result-state { font-size: 12px; font-weight: 650; color: var(--accent-text); }
-.result-state[data-state="failed"], .result-state[data-state="error"], .response-error, [data-pass="false"] { color: var(--danger, #a6273c); }
-.response-error, .response-note { margin: 12px 0; overflow-wrap: anywhere; }
-.response-empty { min-height: 140px; display: flex; gap: 10px; align-items: center; justify-content: center; color: var(--muted); }
-.response-metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin: 14px 0; }
-.response-metrics div { border: 1px solid var(--line); background: var(--soft); padding: 9px; border-radius: 8px; }
-dt, .body-tools, .response-note, .assertions span { font-size: 12px; color: var(--muted); }
-dd { margin: 3px 0 0; overflow-wrap: anywhere; }
-.response-metrics dd { font-weight: 650; }
-.response-tabs { display: flex; flex-wrap: wrap; gap: 4px; padding: 4px 0 8px; border-bottom: 1px solid var(--line); margin-bottom: 12px; }
-.response-tabs button { padding: 5px 8px; border: 0; background: transparent; color: var(--muted); border-radius: 5px; }
-.response-tabs button[aria-pressed="true"] { background: var(--selected); color: var(--accent-text); font-weight: 650; }
-pre { background: var(--soft); padding: 12px; margin: 9px 0 0; border: 1px solid var(--line); border-radius: 8px; overflow: auto; max-height: 390px; white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.65 Consolas, monospace; }
-.response-list div { margin: 0; padding: 8px 0; border-bottom: 1px solid var(--line); }
-.response-list dt { font-family: Consolas, monospace; }
-.assertions { list-style: none; padding: 0; margin: 0; }
-.assertions li { display: grid; gap: 4px; padding: 9px 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
-[data-pass="true"] { color: var(--teal, #20745b); }
-</style>

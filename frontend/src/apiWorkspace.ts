@@ -91,6 +91,7 @@ export type Library = {
   targets: Target[]; environments: Environment[]; variables: SavedVariable[]
   collections: Collection[]; folders: Folder[]; datasets: Dataset[]
   public_read_enabled: boolean
+  local_send_enabled: boolean
 }
 export type JobStatus = Outcome | 'queued' | 'running' | 'cancelled' | 'timed_out'
 export type Job = {
@@ -164,21 +165,12 @@ export function parseRequestAddress(value: string) {
   const notes: string[] = []
   if (marker >= 0) {
     query = []
-    let removed = false
     for (const [name, value] of new URLSearchParams(resource.slice(marker + 1))) {
-      const normalized = name.toLowerCase().replace(/[^a-z0-9]/g, '')
-      const secret = /^(?:authorization|auth|credentials?|cookie|setcookie|session|sig)$/.test(normalized) ||
-        /(?:password|passwd|token|secret|apikey|accesskey|privatekey|signature|sessionid)$/.test(normalized)
-      if (secret && !/^\{\{[A-Za-z_][A-Za-z0-9_]{0,31}\}\}$/.test(value)) {
-        removed = true
-        continue
-      }
       if (!/^[A-Za-z_][A-Za-z0-9_.-]{0,63}$/.test(name) || value.length > 256 || query.length >= 24) {
         throw new Error('URL 的查询参数需使用有效名称，每个值最多 256 字符，每次最多 24 项。')
       }
       query.push({ name, value })
     }
-    if (removed) notes.push('已移除 URL 中的凭证值，可在「鉴权」或参数表中用环境变量设置。')
   }
   if (fragment >= 0) notes.push('已忽略 URL 片段。')
   return { origin, path, query, notice: notes.join(' ') }

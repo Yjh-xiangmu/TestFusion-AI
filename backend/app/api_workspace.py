@@ -16,11 +16,12 @@ from .api_lab_store import (
 from .api_testing import DemoRunRoute, TestRunResult
 from .api_workspace_models import ApiWorkspaceCase, ApiWorkspaceRun, ApiWorkspaceScenario
 from .api_workspace_schemas import (
-    CaseInput, CaseRecord, DRAFT_TARGET, Extraction, ImportInput, ImportResult, JsonScalar, RunRecord, RunStatus, RunStep,
-    ScenarioInput, ScenarioRecord, ScenarioStep, VARIABLE, VariableName, Workspace, WorkspaceId, WorkspaceRequest,
+    CaseInput, CaseRecord, DebugRequest, DRAFT_TARGET, Extraction, ImportInput, ImportResult, JsonScalar, RunRecord,
+    RunStatus, RunStep, ScenarioInput, ScenarioRecord, ScenarioStep, VARIABLE, VariableName, Workspace, WorkspaceId,
+    WorkspaceRequest, is_secret_key,
 )
-from .db import utc_now
 from .config import get_settings
+from .db import utc_now
 from .models import AuditLog, UserSession
 from .schemas import InputSchema
 from .security import API_PREFIX, COOKIE_NAME
@@ -30,6 +31,7 @@ MAX_CASES = 100
 MAX_SCENARIOS = 30
 RECENT_RUNS = 30
 PUBLIC_READ_EVENT = 'api_public_read'
+LOCAL_SEND_EVENT = 'api_local_send'
 PUBLIC_READ_HEADERS = {
     'accept', 'accept-language', 'cache-control', 'content-type', 'pragma', 'user-agent',
     'dnt', 'priority', 'sec-ch-ua', 'sec-ch-ua-mobile', 'sec-ch-ua-platform',
@@ -56,8 +58,9 @@ class ExecutionInput(InputSchema):
 
 
 class DebugInput(ExecutionInput):
-    request: WorkspaceRequest
+    request: DebugRequest
     public_read: bool = Field(default=False, strict=True)
+    local_send: bool = Field(default=False, strict=True)
 
 
 class AdoptCasesInput(InputSchema):
@@ -131,10 +134,10 @@ OUTCOME_RANK = {'completed': 0, 'passed': 1, 'failed': 2, 'error': 3}
 
 def save_run(
     db: Db, owner_id: int, name: str, steps: list[PlannedStep], details: ExecutionInput, request_id: str,
-    *, case_id: int | None = None, scenario_id: int | None = None, failure_policy: str = 'stop', public_read: bool = False,
+    *, case_id: int | None = None, scenario_id: int | None = None, failure_policy: str = 'stop',
+    public_read: bool = False, local_send: bool = False,
 ) -> RunRecord:
     environment = EnvironmentContext(None, '公开 URL', {}) if public_read else environment_context(db, owner_id, details.environment_id)
-    # Outbound requests should not keep an authenticated transaction open.
     db.rollback()
     deadline = monotonic() + details.timeout_ms / 1000
     variables = with_public_overrides(environment.variables, details.variables, '临时输入')
@@ -146,7 +149,8 @@ def save_run(
             result = TestRunResult(status='error', duration_ms=0, error='执行总时限已到，本步骤未发送。')
         else:
             result, extracted = execute_request(step.request, owner_id, environment, variables,
-                                                extractions=tuple(step.extract), remaining_seconds=remaining, public_read=public_read)
+                                                extractions=tuple(step.extract), remaining_seconds=remaining,
+                                                public_read=public_read, local_send=local_send)
             variables.update(extracted)
         results.append(RunStep(case_id=step.case_id, name=step.name, result=result))
         if OUTCOME_RANK[result.status] > OUTCOME_RANK[status]:
@@ -332,13 +336,25 @@ def run_scenario(
 @router.post('/debug', dependencies=[SAME_ORIGIN])
 def debug_request(details: DebugInput, request: Request, db: Db, session: WorkspaceChange) -> RunRecord:
     details.timeout_ms = min(details.timeout_ms, details.request.timeout_ms)
-    if details.public_read:
+    if details.local_send:
+        if not local_send_available(request) or request.headers.get('origin') not in get_settings().allowed_origins:
+            raise ApiError(403, 'API_LOCAL_SEND_DISABLED', '直接发送仅在本机工作台开启。')
+        if details.request.origin is None or details.environment_id is not None or details.public_read:
+            raise ApiError(422, 'API_LOCAL_SEND_INVALID', '手动发送请填写完整的 HTTP 或 HTTPS 地址。')
+        reserve_direct_send(db, session.user_id, request.state.request_id, LOCAL_SEND_EVENT)
+    elif details.public_read:
         validate_public_read(details)
-        reserve_public_read(db, session.user_id, request.state.request_id)
-    origin = details.request.origin if details.public_read else ''
+        reserve_direct_send(db, session.user_id, request.state.request_id, PUBLIC_READ_EVENT)
+    origin = details.request.origin if details.local_send or details.public_read else ''
     name = f'{details.request.method} {origin or ""}{details.request.path}'[:80]
     step = PlannedStep(name=name, request=details.request)
-    return save_run(db, session.user_id, name, [step], details, request.state.request_id, public_read=details.public_read)
+    return save_run(db, session.user_id, name, [step], details, request.state.request_id,
+                    public_read=details.public_read, local_send=details.local_send)
+
+
+def local_send_available(request: Request) -> bool:
+    return bool(request.client and request.client.host in {'127.0.0.1', '::1'}
+                and get_settings().api_test_local_send_enabled)
 
 
 def validate_public_read(details: DebugInput) -> None:
@@ -348,21 +364,24 @@ def validate_public_read(details: DebugInput) -> None:
     if (details.environment_id is not None or details.variables or config.target_id != DRAFT_TARGET
         or config.origin is None or config.method not in {'GET', 'HEAD'} or config.auth.kind != 'none' or config.cookies
         or config.body_mode not in {'none', 'json'}
-        or VARIABLE.search(config.path) or any(VARIABLE.search(item.value) for item in [*config.headers, *config.query])):
+        or VARIABLE.search(config.path)
+        or any(VARIABLE.search(item.value) or is_secret_key(item.name) for item in [*config.headers, *config.query])):
         raise ApiError(422, 'API_PUBLIC_READ_INVALID', '直接发送支持公开地址的匿名 GET 或 HEAD。鉴权、变量及其他方法使用授权测试目标。')
     if any(header.name.lower() not in PUBLIC_READ_HEADERS for header in config.headers):
-        raise ApiError(422, 'API_PUBLIC_READ_HEADER', '公开地址支持常用浏览器请求头。自定义请求头可随授权目标执行。')
+        raise ApiError(422, 'API_PUBLIC_READ_HEADER', '当前是公开只读访问，请从本机工作台发送带自定义请求头的请求。')
 
 
-def reserve_public_read(db: Db, owner_id: int, request_id: str) -> None:
+def reserve_direct_send(db: Db, owner_id: int, request_id: str, event: str) -> None:
     lock_workspace(db, owner_id)
     threshold = utc_now() - timedelta(minutes=1)
     count = db.scalar(select(func.count()).select_from(AuditLog).where(
-        AuditLog.user_id == owner_id, AuditLog.event == PUBLIC_READ_EVENT, AuditLog.created_at >= threshold,
+        AuditLog.user_id == owner_id, AuditLog.event.in_((LOCAL_SEND_EVENT, PUBLIC_READ_EVENT)), AuditLog.created_at >= threshold,
     )) or 0
-    if count >= 12:
-        raise ApiError(429, 'API_PUBLIC_READ_LIMIT', '公开地址访问过于频繁，请稍后再试。')
-    db.add(AuditLog(user_id=owner_id, event=PUBLIC_READ_EVENT, request_id=request_id))
+    limit = 120 if event == LOCAL_SEND_EVENT else 12
+    if count >= limit:
+        code = 'API_PUBLIC_READ_LIMIT' if event == PUBLIC_READ_EVENT else 'API_LOCAL_SEND_LIMIT'
+        raise ApiError(429, code, '发送过于频繁，请稍后再试。')
+    db.add(AuditLog(user_id=owner_id, event=event, request_id=request_id))
     db.commit()
 
 

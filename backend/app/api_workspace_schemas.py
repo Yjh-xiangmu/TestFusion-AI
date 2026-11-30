@@ -1,14 +1,14 @@
 from base64 import b64decode
 from binascii import Error as Base64Error
+from datetime import datetime
 from json import dumps
 import re
-from datetime import datetime
-from typing import Annotated, Literal
+from typing import Annotated, ClassVar, Literal
 
 from pydantic import BaseModel, Field, FiniteFloat, JsonValue, StrictBool, StrictInt, StringConstraints, field_validator, model_validator
 
 from .api_targets import HttpMethod, TargetId, canonical_origin, path_segments
-from .api_testing import AssertionInput, FIELD_PATTERN, JsonFieldAssertion, QueryInput, TestRunResult
+from .api_testing import AssertionInput, FIELD_PATTERN, QueryInput, TestRunResult
 from .schemas import InputSchema
 
 
@@ -19,6 +19,7 @@ WorkspaceId = Annotated[int, Field(strict=True, ge=1, le=2**53 - 1)]
 WorkspaceName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
 VariableName = Annotated[str, StringConstraints(pattern=VARIABLE_NAME)]
 VariableReference = Annotated[str, StringConstraints(pattern=r'^\{\{[A-Za-z_][A-Za-z0-9_]{0,31}\}\}$')]
+SecretOrVariable = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2048)]
 FieldPath = Annotated[str, StringConstraints(pattern=FIELD_PATTERN, max_length=128)]
 HeaderName = Annotated[str, StringConstraints(pattern=r'^[A-Za-z][A-Za-z0-9_.-]{0,63}$')]
 JsonScalar = StrictBool | StrictInt | FiniteFloat | Annotated[str, StringConstraints(max_length=1024)] | None
@@ -26,8 +27,9 @@ RunStatus = Literal["completed", "passed", "failed", "error"]
 VARIABLE = re.compile(r'\{\{([A-Za-z_][A-Za-z0-9_]{0,31})\}\}', re.ASCII)
 BLOCKED_HEADERS = {
     'host', 'connection', 'content-length', 'transfer-encoding', 'accept-encoding', 'upgrade', 'te',
-    'trailer', 'keep-alive', 'authorization', 'cookie', 'set-cookie', 'origin', 'referer', 'forwarded',
+    'trailer', 'keep-alive', 'set-cookie', 'forwarded',
 }
+DEBUG_HEADERS = {'authorization', 'cookie', 'origin', 'referer'}
 
 
 def allowed_header(name: str) -> bool:
@@ -64,21 +66,24 @@ def assert_no_literal_secrets(value: JsonValue) -> None:
 
 
 class RequestHeader(InputSchema):
+    allow_debug_values: ClassVar[bool] = False
     name: HeaderName
-    value: str = Field(min_length=1, max_length=512, pattern=r'^[!-~](?:[ -~]*[!-~])?$')
+    value: str = Field(min_length=1, max_length=2048, pattern=r'^[!-~](?:[ -~]*[!-~])?$', repr=False)
 
     @model_validator(mode='after')
     def validate_header(self):
         if not allowed_header(self.name):
             raise ValueError('reserved request header')
-        if is_secret_key(self.name) and not VARIABLE.fullmatch(self.value):
-            raise ValueError('secret headers require a variable reference')
         return self
+
+
+class DebugHeader(RequestHeader):
+    allow_debug_values = True
 
 
 class CookieInput(InputSchema):
     name: HeaderName
-    value: VariableReference
+    value: SecretOrVariable = Field(repr=False)
 
 
 class NoAuth(InputSchema):
@@ -87,19 +92,19 @@ class NoAuth(InputSchema):
 
 class BearerAuth(InputSchema):
     kind: Literal['bearer']
-    token: VariableReference
+    token: SecretOrVariable = Field(repr=False)
 
 
 class BasicAuth(InputSchema):
     kind: Literal['basic']
-    username: VariableReference
-    password: VariableReference
+    username: SecretOrVariable
+    password: SecretOrVariable = Field(repr=False)
 
 
 class ApiKeyAuth(InputSchema):
     kind: Literal['api_key']
     name: HeaderName
-    value: VariableReference
+    value: SecretOrVariable = Field(repr=False)
 
     @field_validator('name')
     @classmethod
@@ -141,6 +146,7 @@ class Extraction(InputSchema):
 
 
 class WorkspaceRequest(InputSchema):
+    allow_debug_values: ClassVar[bool] = False
     target_id: TargetId
     origin: str | None = Field(default=None, max_length=240)
     method: HttpMethod
@@ -172,9 +178,6 @@ class WorkspaceRequest(InputSchema):
 
     @model_validator(mode="after")
     def check_saved_request(self):
-        for item in [*self.query, *self.form_body]:
-            if is_secret_key(item.name) and not VARIABLE.fullmatch(item.value):
-                raise ValueError('credentials must use a variable reference')
         if len({item.name.lower() for item in self.headers}) != len(self.headers):
             raise ValueError('duplicate headers are not allowed')
         for rows in (self.cookies, self.extract):
@@ -187,17 +190,19 @@ class WorkspaceRequest(InputSchema):
         if self.method in {'GET', 'HEAD', 'OPTIONS'} and (any(bodies.values()) or self.files):
             raise ValueError('this HTTP method does not accept a request body')
         if self.json_body is not None:
-            assert_no_literal_secrets(self.json_body)
             if len(dumps(self.json_body, ensure_ascii=False, allow_nan=False).encode('utf-8')) > 24 * 1024:
                 raise ValueError('request body exceeds the size limit')
         if len(self.raw_body.encode('utf-8')) > 24 * 1024:
             raise ValueError('request body exceeds the size limit')
-        for assertion in self.assertions:
-            if isinstance(assertion, JsonFieldAssertion) and (
-                any(is_secret_key(part) for part in assertion.field.split(".")) or contains_secret_key(assertion.expected)
-            ):
-                raise ValueError("credentials are not stored in assertions")
         return self
+
+
+class DebugRequest(WorkspaceRequest):
+    allow_debug_values = True
+    headers: list[DebugHeader] = Field(default_factory=list, max_length=24, repr=False)
+    query: list[QueryInput] = Field(default_factory=list, max_length=24, repr=False)
+    json_body: JsonValue = Field(default=None, repr=False)
+    form_body: list[QueryInput] = Field(default_factory=list, max_length=24, repr=False)
 
 
 class FieldDescription(InputSchema):
@@ -298,3 +303,11 @@ class ImportDraft(CaseInput):
 
 class ImportResult(BaseModel):
     drafts: list[ImportDraft]
+
+
+class ClipboardDraft(ImportDraft):
+    request: DebugRequest
+
+
+class ClipboardResult(BaseModel):
+    drafts: list[ClipboardDraft]

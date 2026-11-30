@@ -43,12 +43,15 @@ class Settings:
     db_password: str = field(repr=False)
     migration_user: str = ""
     migration_password: str = field(default="", repr=False)
+    app_env: str = "development"
     registration_enabled: bool = True
     session_secure_cookie: bool = False
     session_ttl_seconds: int = 8 * 60 * 60
     allowed_origins: frozenset[str] = frozenset(DEFAULT_ORIGINS.split(","))
     api_test_demo_enabled: bool = False
     api_test_demo_token: str = field(default="", repr=False)
+    api_test_local_send_enabled: bool = True
+    api_test_allow_private_direct: bool = True
     api_test_public_read_enabled: bool = False
     api_test_targets_enabled: bool = False
     api_test_targets_json: str = field(default="[]", repr=False)
@@ -100,16 +103,21 @@ def get_settings() -> Settings:
     if not 60 <= ttl <= 86400 or not 1 <= port <= 65535:
         raise ValueError("Session TTL or MySQL port is outside the allowed range")
 
+    app_env = (values.get("APP_ENV") or "development").strip().lower()
+    dev_default = "true" if app_env == "development" else "false"
+
     return Settings(
         db_host=values.get("DB_HOST") or "127.0.0.1", db_port=port,
         db_name=db_name, db_user=values.get("DB_USER") or "",
         db_password=values.get("DB_PASSWORD") or "", migration_user=migration_user,
-        migration_password=migration_password,
+        migration_password=migration_password, app_env=app_env,
         registration_enabled=as_bool(values.get("REGISTRATION_ENABLED") or "true", "REGISTRATION_ENABLED"),
         session_secure_cookie=as_bool(values.get("SESSION_SECURE_COOKIE") or "false", "SESSION_SECURE_COOKIE"),
         session_ttl_seconds=ttl, allowed_origins=origins,
         api_test_demo_enabled=as_bool(values.get("API_TEST_DEMO_ENABLED") or "false", "API_TEST_DEMO_ENABLED"),
         api_test_demo_token=values.get("API_TEST_DEMO_TOKEN") or "",
+        api_test_local_send_enabled=as_bool(values.get("API_TEST_LOCAL_SEND_ENABLED") or dev_default, "API_TEST_LOCAL_SEND_ENABLED"),
+        api_test_allow_private_direct=as_bool(values.get("API_TEST_ALLOW_PRIVATE_DIRECT") or dev_default, "API_TEST_ALLOW_PRIVATE_DIRECT"),
         api_test_public_read_enabled=as_bool(values.get("API_TEST_PUBLIC_READ_ENABLED") or "false", "API_TEST_PUBLIC_READ_ENABLED"),
         api_test_targets_enabled=as_bool(values.get("API_TEST_TARGETS_ENABLED") or "false", "API_TEST_TARGETS_ENABLED"),
         api_test_targets_json=values.get("API_TEST_TARGETS_JSON") or "[]",

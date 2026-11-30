@@ -3,7 +3,7 @@ from io import StringIO
 from json import loads
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Path, Response
+from fastapi import APIRouter, Path, Request, Response
 from pydantic import Field, ValidationError, field_validator
 from sqlalchemy import select
 
@@ -15,7 +15,7 @@ from .api_lab_store import (
 )
 from .api_targets import TargetId
 from .api_testing import reject_nonfinite
-from .api_workspace import ImportRoute, WorkspaceChange
+from .api_workspace import ImportRoute, WorkspaceChange, local_send_available
 from .api_workspace_schemas import JsonScalar, VariableName, WorkspaceId, WorkspaceName, is_secret_key
 from .config import get_settings
 from .schemas import InputSchema
@@ -75,7 +75,7 @@ def dataset_view(row: ApiDataset) -> dict:
 
 
 @router.get('/library')
-def get_library(db: Db, session: CurrentSession):
+def get_library(db: Db, session: CurrentSession, request: Request):
     owner_id = session.user_id
     targets = allowed_workbench_targets(owner_id)
     collections = list(db.scalars(select(ApiCollection).where(ApiCollection.owner_id == owner_id).order_by(ApiCollection.name)))
@@ -83,6 +83,7 @@ def get_library(db: Db, session: CurrentSession):
     scopes = db.scalars(select(ApiEnvironment).where(ApiEnvironment.owner_id == owner_id).order_by(ApiEnvironment.name))
     datasets = db.scalars(select(ApiDataset).where(ApiDataset.owner_id == owner_id).order_by(ApiDataset.name))
     return {
+        'local_send_enabled': local_send_available(request),
         'public_read_enabled': get_settings().api_test_public_read_enabled,
         'targets': [{'id': target.id, 'name': target.name, 'origin': target.origin,
                      'routes': [route.model_dump() for route in target.grants]} for target in targets.values()],

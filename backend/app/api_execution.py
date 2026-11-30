@@ -1,19 +1,20 @@
 import asyncio
 from base64 import b64decode, b64encode
 from dataclasses import dataclass, field
+from ipaddress import AddressValueError, IPv4Address
 from json import dumps, loads
 import re
 from threading import BoundedSemaphore
 from time import perf_counter
 from typing import Any
-from urllib.parse import urlencode
+from urllib.parse import quote, quote_plus, urlencode, urlsplit
 
 import httpx
 from pydantic import JsonValue, ValidationError
 
 from .api import ApiError
 from .api_lab_store import EnvironmentContext, ScopedValue, allowed_workbench_targets, target_for_request
-from .api_targets import ExecutionTarget, TargetPolicyError, resolve_public_read
+from .api_targets import ExecutionTarget, TargetPolicyError, resolve_local_send, resolve_public_read
 from .api_testing import (
     EvidencePair, MISSING, RequestEvidence, TestRunResult, VariableUse, evaluate_assertions, get_json_field, reject_nonfinite,
 )
@@ -41,7 +42,7 @@ class RequestPreparationError(ValueError):
 class PreparedRequest:
     target: ExecutionTarget
     path: str
-    query: list[tuple[str, str]]
+    query: list[tuple[str, str]] = field(repr=False)
     headers: dict[str, str] = field(repr=False)
     body_arguments: dict[str, Any] = field(repr=False)
     evidence: RequestEvidence
@@ -57,6 +58,16 @@ class ResponseData:
     declared_size: int | None
     request_headers: list[tuple[str, str]] | None = field(default=None, repr=False)
     body_note: str | None = None
+
+
+def is_loopback_origin(origin: str) -> bool:
+    host = (urlsplit(origin).hostname or '').lower()
+    if host == 'localhost' or host.endswith('.localhost'):
+        return True
+    try:
+        return IPv4Address(host).is_loopback
+    except AddressValueError:
+        return False
 
 
 def scalar_text(value: Any) -> str:
@@ -83,15 +94,49 @@ class RequestVariables:
         self.secrets: set[str] = set()
         self.used: dict[str, VariableUse] = {}
 
+    def protect(self, value: JsonValue) -> None:
+        if isinstance(value, dict):
+            for item in value.values():
+                self.protect(item)
+        elif isinstance(value, list):
+            for item in value:
+                self.protect(item)
+        elif isinstance(value, (str, int, float)) and not isinstance(value, bool):
+            text = scalar_text(value)
+            if text:
+                self.secrets.update((text, quote(text, safe=''), quote_plus(text)))
+
+    def protect_json_credentials(self, value: JsonValue) -> None:
+        if isinstance(value, dict):
+            has_credentials = any(is_secret_key(key) for key in value)
+            for key, item in value.items():
+                if is_secret_key(key) or (has_credentials and key.lower() in {'username', 'email', 'account'}):
+                    self.protect(item)
+                else:
+                    self.protect_json_credentials(item)
+        elif isinstance(value, list):
+            for item in value:
+                self.protect_json_credentials(item)
+
+    def protect_headers(self, headers: dict[str, str]) -> None:
+        for name, value in headers.items():
+            if is_secret_key(name):
+                self.protect(value)
+            if name == 'authorization':
+                self.protect(value.partition(' ')[2].strip())
+            elif name == 'cookie':
+                for cookie in value.split(';'):
+                    self.protect(cookie.partition('=')[2].strip().strip('"'))
+
     def read(self, name: str, *, allow_secret: bool, credential: bool = False) -> Any:
         variable = self.values.get(name)
         if variable is None:
             raise RequestPreparationError(f'变量 {name} 未设置。')
-        if credential and (not variable.secret or variable.value is None):
+        if credential and not self.target.local_send and (not variable.secret or variable.value is None):
             raise RequestPreparationError(f'鉴权变量 {name} 需使用已配置的敏感值。')
         if variable.secret:
-            permitted = variable.target_id == self.target.id or (
-                variable.target_id is None and self.environment.target_id == self.target.id
+            permitted = self.target.local_send or variable.target_id == self.target.id or (
+                variable.target_id is None and (self.environment.target_id == self.target.id or self.environment.target_id is None)
             )
             if not allow_secret or not permitted:
                 raise RequestPreparationError(f'敏感变量 {name} 超出当前目标的使用范围。')
@@ -105,13 +150,18 @@ class RequestVariables:
         return VARIABLE.sub(lambda match: scalar_text(self.read(match[1], allow_secret=allow_secret)), template)
 
     def credential(self, template: str) -> str:
-        reference = VARIABLE.fullmatch(template)
-        if reference is None:
-            raise RequestPreparationError('鉴权需引用已配置的变量。')
-        value = scalar_text(self.read(reference[1], allow_secret=True, credential=True))
+        raw = template.strip()
+        reference = VARIABLE.fullmatch(raw)
+        if reference is not None:
+            value = scalar_text(self.read(reference[1], allow_secret=True, credential=not self.target.local_send))
+        elif VARIABLE.search(raw):
+            value = self.text(raw, allow_secret=True)
+        else:
+            value = raw
         if not value or not value.isascii() or any(ord(char) < 33 or ord(char) > 126 for char in value):
-            raise RequestPreparationError('鉴权变量需包含可发送的非空 ASCII 值，且不能含空格。')
-        self.secrets.add(value)
+            raise RequestPreparationError('鉴权值需为非空 ASCII 字符串，且不能含空格或换行。')
+        if not self.target.local_send:
+            self.secrets.add(value)
         return value
 
     def json(self, value: JsonValue) -> JsonValue:
@@ -124,9 +174,13 @@ class RequestVariables:
             return self.read(complete[1], allow_secret=True) if complete else self.text(value)
         return value
 
-    def redact(self, text: str) -> str:
+    def redact_stored_secrets(self, text: str) -> str:
         for value in sorted(self.secrets, key=len, reverse=True):
             text = text.replace(value, MASK)
+        return text
+
+    def redact(self, text: str) -> str:
+        text = self.redact_stored_secrets(text)
         return SECRET_TEXT.sub(lambda match: match[1] + MASK, SECRET_HEADER_LINE.sub(lambda match: match[1] + MASK, text))
 
     def redact_json(self, data: JsonValue, depth: int = 0) -> JsonValue:
@@ -150,19 +204,28 @@ def resolve_payload(details: WorkspaceRequest, variables: RequestVariables, head
         if len(body.encode('utf-8')) > MAX_BODY_BYTES:
             raise RequestPreparationError('替换变量后的 JSON 请求体超过大小上限。')
         headers.setdefault('content-type', 'application/json')
-        return {'content': body.encode('utf-8')}, json_for_display(variables.redact_json(document))
+        if not variables.target.local_send:
+            variables.protect_json_credentials(document)
+        return {'content': body.encode('utf-8')}, document
     if details.body_mode == 'raw':
         body = variables.text(details.raw_body)
         if len(body.encode('utf-8')) > MAX_BODY_BYTES:
             raise RequestPreparationError('替换变量后的原文请求体超过大小上限。')
         headers.setdefault('content-type', details.raw_content_type)
-        return {'content': body.encode('utf-8')}, variables.redact(body)
+        if not variables.target.local_send:
+            for match in SECRET_TEXT.finditer(body):
+                variables.protect(match[0][len(match[1]):].strip('"\''))
+        return {'content': body.encode('utf-8')}, body
     if details.body_mode in {'multipart', 'form'}:
         parts = [(item.name, variables.text(item.value)) for item in details.form_body]
         encoded = urlencode(parts)
         if len(encoded.encode('ascii')) > MAX_BODY_BYTES:
             raise RequestPreparationError('替换变量后的表单超过大小上限。')
-        excerpt = '\n'.join(f'{name}={MASK if is_secret_key(name) else variables.redact(value)}' for name, value in parts)
+        if not variables.target.local_send:
+            for name, value in parts:
+                if is_secret_key(name):
+                    variables.protect(value)
+        excerpt = '\n'.join(f'{name}={value}' for name, value in parts)
         if details.body_mode == 'form':
             headers['content-type'] = 'application/x-www-form-urlencoded'
             return {'content': encoded.encode('ascii')}, excerpt
@@ -170,7 +233,6 @@ def resolve_payload(details: WorkspaceRequest, variables: RequestVariables, head
         files.extend((part.name, (part.filename, b64decode(part.content_base64), 'application/octet-stream')) for part in details.files)
         if not files:
             raise RequestPreparationError('multipart 表单需要至少一个字段或文件。')
-        # Let the client encode the boundary for the actual request.
         headers.pop('content-type', None)
         filenames = '\n'.join(f'{part.name}=[文件 {variables.redact(part.filename)}]' for part in details.files)
         return {'files': files}, '\n'.join(part for part in (excerpt, filenames) if part)
@@ -197,28 +259,38 @@ def prepare_request(
     headers = {item.name.lower(): variables.text(item.value) for item in details.headers}
     auth = details.auth
     if isinstance(auth, BearerAuth):
-        headers['authorization'] = 'Bearer ' + variables.credential(auth.token)
+        raw_token = auth.token.strip()
+        if raw_token.lower().startswith('bearer '):
+            raw_token = raw_token[7:].strip()
+        headers['authorization'] = 'Bearer ' + variables.credential(raw_token)
     elif isinstance(auth, BasicAuth):
-        reference = VARIABLE.fullmatch(auth.username)
-        username = scalar_text(variables.read(reference[1], allow_secret=True)) if reference else ''
+        username_ref = VARIABLE.fullmatch(auth.username.strip())
+        username = (
+            scalar_text(variables.read(username_ref[1], allow_secret=True))
+            if username_ref is not None else variables.text(auth.username, allow_secret=True)
+        )
         if not username or ':' in username:
             raise RequestPreparationError('Basic Auth 用户名为空或包含冒号。')
         password = variables.credential(auth.password)
         encoded = b64encode(f'{username}:{password}'.encode('utf-8')).decode('ascii')
-        variables.secrets.add(encoded)
+        if not target.local_send:
+            variables.secrets.add(encoded)
         headers['authorization'] = 'Basic ' + encoded
     elif isinstance(auth, ApiKeyAuth):
         headers[auth.name.lower()] = variables.credential(auth.value)
     if details.cookies:
         values_for_cookies = [(cookie.name, variables.credential(cookie.value)) for cookie in details.cookies]
         if any(any(char in ';,\\\"' for char in value) for _, value in values_for_cookies):
-            raise RequestPreparationError('Cookie 变量包含不允许的分隔字符。')
+            raise RequestPreparationError('Cookie 值包含不允许的分隔字符。')
         headers['cookie'] = '; '.join(f'{name}={value}' for name, value in values_for_cookies)
     if any(not value or len(value) > 2048 or not value.isascii() or value != value.strip()
            or any(ord(char) < 32 or ord(char) > 126 for char in value) for value in headers.values()):
         raise RequestPreparationError('替换变量后的请求头含不可发送的字符或超出长度限制。')
-    headers['host'] = target.host_header
-    headers['accept-encoding'] = 'identity'
+    if not target.local_send:
+        variables.protect_headers(headers)
+    if not target.local_send or target.connect_origin != target.origin:
+        headers['host'] = target.host_header
+        headers['accept-encoding'] = 'identity'
     if target.demo:
         token = get_settings().api_test_demo_token
         variables.secrets.add(token)
@@ -228,9 +300,23 @@ def prepare_request(
     query = [(item.name, variables.text(item.value)) for item in details.query]
     if any(len(value) > 1024 for _, value in query):
         raise RequestPreparationError('替换变量后的查询参数超出长度限制。')
-    # Resolve credentials and payload before producing the redacted view.
-    arguments, evidence_body = resolve_payload(details, variables, headers)
-    evidence_query = urlencode([(name, MASK if is_secret_key(name) else variables.redact(value)) for name, value in query])
+    if not target.local_send:
+        for name, value in query:
+            if is_secret_key(name):
+                variables.protect(value)
+    arguments, payload = resolve_payload(details, variables, headers)
+    if target.local_send:
+        evidence_body = (
+            variables.redact_stored_secrets(json_for_display(payload)) if details.body_mode == 'json' and details.json_body is not None
+            else variables.redact_stored_secrets(str(payload))
+        )
+        evidence_query = urlencode([(name, variables.redact_stored_secrets(value)) for name, value in query])
+    else:
+        evidence_body = (
+            json_for_display(variables.redact_json(payload)) if details.body_mode == 'json' and details.json_body is not None
+            else variables.redact(str(payload))
+        )
+        evidence_query = urlencode([(name, MASK if is_secret_key(name) else variables.redact(value)) for name, value in query])
     evidence = RequestEvidence(
         method=details.method, url=target.origin + path + (f'?{evidence_query}' if evidence_query else ''),
         headers=redacted_headers(list(headers.items()), details, variables),
@@ -248,8 +334,10 @@ def redacted_headers(headers: list[tuple[str, str]], details: WorkspaceRequest, 
 
 async def transport(method: str, request: PreparedRequest, timeout: float) -> ResponseData:
     target = request.target
-    extensions = {'sni_hostname': target.sni_hostname} if target.sni_hostname else None
-    async with httpx.AsyncClient(trust_env=False, follow_redirects=False, timeout=timeout) as client:
+    direct = target.local_send and target.connect_origin == target.origin
+    extensions = {'sni_hostname': target.sni_hostname} if target.sni_hostname and not direct else None
+    trust_env = direct and not is_loopback_origin(target.origin)
+    async with httpx.AsyncClient(trust_env=trust_env, follow_redirects=direct, timeout=timeout) as client:
         async with client.stream(
             method, target.connect_origin + request.path, params=request.query, headers=request.headers,
             extensions=extensions, **request.body_arguments,
@@ -261,13 +349,14 @@ async def transport(method: str, request: PreparedRequest, timeout: float) -> Re
             response_headers = response.headers.multi_items()
             request_headers = response.request.headers.multi_items()
             content_type = response.headers.get('Content-Type')
-            if method != 'HEAD' and response.headers.get('Content-Encoding', 'identity').lower() not in {'', 'identity'}:
-                if target.public_read:
+            if not direct and method != 'HEAD' and response.headers.get('Content-Encoding', 'identity').lower() not in {'', 'identity'}:
+                if target.public_read or target.local_send:
                     return ResponseData(response.status_code, response_headers, content_type, b'', False, size, request_headers,
                                         '目标返回压缩正文。这里保留实际状态码和响应头。')
                 raise RequestPreparationError('目标返回了压缩响应，请将测试环境配置为允许返回原始响应。')
             data = bytearray()
-            async for chunk in response.aiter_raw():
+            chunks = response.aiter_bytes() if direct else response.aiter_raw()
+            async for chunk in chunks:
                 data.extend(chunk[:MAX_EVIDENCE_BYTES + 1 - len(data)])
                 if len(data) > MAX_EVIDENCE_BYTES:
                     break
@@ -292,7 +381,11 @@ def extract_values(
             value = values[0] if len(values) == 1 else MISSING
         if value is MISSING or isinstance(value, (list, dict)) or isinstance(value, str) and len(value) > 1024:
             raise RequestPreparationError(f'响应中缺少可提取的单值字段，无法设置变量 {rule.name}。')
-        secret = rule.secret or is_secret_key(rule.name) or any(is_secret_key(part) for part in rule.field.split('.'))
+        secret = rule.secret or (
+            not variables.target.local_send and (
+                is_secret_key(rule.name) or any(is_secret_key(part) for part in rule.field.split('.'))
+            )
+        )
         captured[rule.name] = ScopedValue(value, secret, '临时提取', variables.target.id)
         if secret and value is not None:
             variables.secrets.add(scalar_text(value))
@@ -323,9 +416,11 @@ def result_for_response(
             captured = extract_values(rules, response, document, variables)
         except RequestPreparationError as exc:
             error, status = str(exc), 'error'
-    # Failed assertions and truncated bodies still need to hide configured extraction secrets.
-    protected_rules = [rule for rule in rules if rule.secret or is_secret_key(rule.name)
-                       or any(is_secret_key(part) for part in rule.field.split('.'))]
+    protected_rules = [rule for rule in rules if rule.secret or (
+        not prepared.target.local_send and (
+            is_secret_key(rule.name) or any(is_secret_key(part) for part in rule.field.split('.'))
+        )
+    )]
     if protected_rules:
         for rule in protected_rules:
             try:
@@ -335,26 +430,37 @@ def result_for_response(
     if response.body_note:
         visible = response.body_note
     elif document is not MISSING:
-        visible = json_for_display(variables.redact_json(document))
+        visible = (
+            variables.redact_stored_secrets(json_for_display(document))
+            if prepared.target.local_send else json_for_display(variables.redact_json(document))
+        )
     elif json_response:
         visible = '响应 JSON 不完整或格式无效，已保留元数据和断言结果。'
     elif media_type.startswith('text/') or media_type in {'application/xml', ''}:
-        visible = variables.redact(body)
+        visible = variables.redact_stored_secrets(body) if prepared.target.local_send else variables.redact(body)
     else:
         visible = '二进制响应，仅展示响应元数据。' if body else ''
     headers = prepared.evidence.headers if response.request_headers is None else redacted_headers(response.request_headers, details, variables)
     evidence = prepared.evidence.model_copy(update={'headers': headers})
     return TestRunResult(
         status=status, status_code=response.status_code, duration_ms=elapsed,
-        content_type=variables.redact(response.content_type or '') or None, body=clip_text(visible),
+        content_type=variables.redact_stored_secrets(response.content_type or '') or None, body=clip_text(visible),
         body_truncated=response.truncated or len(visible.encode('utf-8', errors='replace')) > MAX_EVIDENCE_BYTES,
         response_bytes=response.declared_size if response.truncated or response.body_note else len(response.body),
-        response_headers=[EvidencePair(name=name, value=MASK if is_secret_key(name) else clip_text(variables.redact(value), 1024))
-                          for name, value in response.headers[:48] if not name.startswith('x-testfusion-')],
-        assertions=[check.model_copy(update={'actual': variables.redact_json(check.actual),
-                                             'expected': variables.redact_json(check.expected)}) for check in checks],
+        response_headers=[EvidencePair(
+            name=name,
+            value=MASK if (not prepared.target.local_send and is_secret_key(name)) else clip_text(variables.redact_stored_secrets(value), 1024),
+        ) for name, value in response.headers[:48] if not name.startswith('x-testfusion-')],
+        assertions=[
+            check if prepared.target.local_send else check.model_copy(update={
+                'actual': variables.redact_json(check.actual), 'expected': variables.redact_json(check.expected),
+            }) for check in checks
+        ],
         actual_request=evidence, error=error,
-        extracted={name: MASK if item.secret else variables.redact_json(item.value) for name, item in captured.items()},
+        extracted={
+            name: MASK if item.secret else (item.value if prepared.target.local_send else variables.redact_json(item.value))
+            for name, item in captured.items()
+        },
         variables_used=list(variables.used.values()),
     ), captured
 
@@ -362,7 +468,7 @@ def result_for_response(
 def execute_request(
     details: WorkspaceRequest, owner_id: int, environment: EnvironmentContext,
     values: dict[str, ScopedValue], *, extractions: tuple[Extraction, ...] = (),
-    remaining_seconds: float | None = None, public_read: bool = False,
+    remaining_seconds: float | None = None, public_read: bool = False, local_send: bool = False,
 ) -> tuple[TestRunResult, dict[str, ScopedValue]]:
     started = perf_counter()
     prepared = None
@@ -374,7 +480,22 @@ def execute_request(
             timeout = min(timeout, remaining_seconds)
         if timeout <= 0:
             raise asyncio.TimeoutError
-        target = resolve_public_read(details.origin or '', details.method, details.path, timeout) if public_read else None
+        target = None
+        if local_send:
+            targets = allowed_workbench_targets(owner_id)
+            requested = targets.get(details.target_id)
+            candidates = [item for item in targets.values() if item.origin == details.origin]
+            if VARIABLE.search(details.path):
+                if requested in candidates:
+                    target = requested
+                elif len(candidates) == 1:
+                    target = candidates[0]
+            else:
+                target = next((item for item in candidates if item.permits(details.method, details.path)), None)
+            if target is None:
+                target = resolve_local_send(details.origin or '', timeout)
+        elif public_read:
+            target = resolve_public_read(details.origin or '', details.method, details.path, timeout)
         prepared, variables = prepare_request(details, owner_id, environment, values, target=target)
         timeout -= perf_counter() - started
         if timeout <= 0:
@@ -389,8 +510,8 @@ def execute_request(
         error = str(exc)
     except (TimeoutError, asyncio.TimeoutError, httpx.TimeoutException):
         error = '接口请求超时。'
-    except httpx.HTTPError:
-        error = '无法连接目标，请检查地址、网络或服务证书。'
+    except httpx.HTTPError as exc:
+        error = f'无法连接目标（{type(exc).__name__}），请检查服务是否已启动、地址端口或网络代理。'
     except (ValueError, ValidationError, RecursionError):
         error = '请求路径、变量或编码不符合接口执行要求。'
     finally:

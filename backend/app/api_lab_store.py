@@ -10,8 +10,9 @@ from sqlalchemy.exc import IntegrityError
 
 from .api import ApiError, Db
 from .api_lab_models import ApiCollection, ApiEnvironment, ApiFolder, ApiWorkspaceVariables
-from .api_targets import ExecutionTarget, TargetPolicyError, allowed_targets
+from .api_targets import ExecutionTarget, TargetPolicyError, allowed_targets, resolve_local_send
 from .api_workspace_schemas import DRAFT_TARGET, JsonScalar, VariableName, WorkspaceRequest, is_secret_key
+from .config import get_settings
 from .models import User
 from .schemas import InputSchema
 
@@ -41,7 +42,6 @@ class EnvironmentContext:
 
 
 def lock_workspace(db: Db, owner_id: int) -> None:
-    # Authentication may already have opened a repeatable-read snapshot.
     db.rollback()
     if db.scalar(select(User.id).where(User.id == owner_id, User.status == 'active').with_for_update()) is None:
         raise ApiError(401, 'AUTH_REQUIRED', '请登录后继续。')
@@ -107,6 +107,11 @@ def target_for_request(
             return matches[0]
         if matches:
             raise ApiError(422, 'API_TEST_TARGET_AMBIGUOUS', '该 URL 对应多个授权目标，请选择一个用例默认目标。')
+        if get_settings().api_test_local_send_enabled:
+            try:
+                return resolve_local_send(request.origin, 5.0)
+            except TargetPolicyError as exc:
+                raise ApiError(403, 'API_TEST_TARGET_UNAVAILABLE', str(exc)) from None
     raise ApiError(403, 'API_TEST_TARGET_UNAVAILABLE', '当前接口地址无可用的授权目标。')
 
 
@@ -166,6 +171,8 @@ def environment_context(db: Db, owner_id: int, environment_id: int | None) -> En
 
 
 def with_public_overrides(base: dict[str, ScopedValue], overrides: dict[str, JsonScalar], source: str) -> dict[str, ScopedValue]:
-    if any(is_secret_key(name) or (name in base and base[name].secret) for name in overrides):
+    if any(name in base and base[name].secret for name in overrides):
+        raise ApiError(422, 'API_TEST_SECRET_OVERRIDE', '临时变量和数据集不能覆盖已加密的敏感变量。')
+    if not get_settings().api_test_local_send_enabled and any(is_secret_key(name) for name in overrides):
         raise ApiError(422, 'API_TEST_SECRET_OVERRIDE', '临时变量和数据集不能覆盖敏感变量。')
-    return {**base, **{name: ScopedValue(value, source=source) for name, value in overrides.items()}}
+    return {**base, **{name: ScopedValue(value, secret=is_secret_key(name), source=source) for name, value in overrides.items()}}
