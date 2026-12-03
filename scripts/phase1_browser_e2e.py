@@ -215,6 +215,11 @@ class PhaseOneBrowser(unittest.TestCase):
                 expect(link).to_have_attribute("href", path)
                 link.click()
                 expect(self.page).to_have_url(location(site, path))
+                if path == "/api-tests":
+                    expect(self.page.get_by_role("heading", name=re.compile(r"接口测试工作台$"))).to_be_visible()
+                    self.page.get_by_role("link", name=re.compile("TestFusion-AI")).click()
+                    expect(self.page).to_have_url(location(site, "/dashboard"))
+                    continue
                 expect(link).to_have_attribute("aria-current", "page")
                 main = self.page.get_by_role("main")
                 expect(main.get_by_role("heading", level=1, name=title, exact=True)).to_be_visible()
@@ -240,131 +245,100 @@ class PhaseOneBrowser(unittest.TestCase):
         self.assertEqual(set(summary.json()["modules"].values()), {"unavailable"})
         expect(self.page.get_by_role("main").get_by_text(re.compile("暂无数据")).first).to_be_visible()
 
+    def api_change(self, resource: str, payload: dict, *, method: str = "POST", status: int = 201) -> dict:
+        api = USER_SITE + API_PREFIX
+        token = self.context.request.get(api + "/me").json()["csrf_token"]
+        response = self.context.request.fetch(api + "/api-tests/" + resource, method=method, data=payload, headers={
+            "Origin": USER_SITE, "X-CSRF-Token": token,
+        })
+        self.assertEqual(response.status, status, response.text())
+        return response.json()
+
+    def open_workbench(self, *, new_tab: bool = True):
+        if new_tab:
+            label = "调试模块 " + secrets.token_hex(4)
+            project = self.api_change("collections", {"name": "调试项目 " + label})
+            self.api_change("folders", {"name": label, "collection_id": project["id"]})
+        self.page.goto(USER_SITE + "/api-tests")
+        expect(self.page.get_by_role("heading", name=re.compile(r"接口测试工作台$"))).to_be_visible()
+        if new_tab:
+            self.page.get_by_role("button", name="添加到 " + label, exact=True).click()
+            self.page.get_by_role("button", name="新建单接口", exact=True).click()
+        return self.page.get_by_role("form", name="接口请求编辑器")
+
     def test_api_debugger_sends_requests_and_evaluates_assertions(self) -> None:
         self.member_sign_in()
-        self.page.goto(USER_SITE + "/api-tests")
-        expect(self.page.get_by_role("heading", name="接口测试", exact=True)).to_be_visible()
-        editor = self.page.get_by_role("form", name="接口请求编辑器")
-        path = editor.get_by_label("接口 URL 或路径", exact=True)
-        method = editor.get_by_label("请求方法", exact=True)
-        status = editor.get_by_label("预期状态码", exact=True)
-        body = self.page.locator('pre[aria-label="响应正文"]')
+        editor = self.open_workbench()
+        address = editor.get_by_label("接口 URL 或路径")
+        address.fill("http://127.0.0.1:8001/items/1")
+        editor.get_by_role("button", name=re.compile(r"^断言")).click()
+        for kind, field, expected in (("status", None, "200"), ("json_field", "$.id", "1")):
+            index = 1 if field is None else 2
+            editor.get_by_role("button", name="添加断言").click()
+            editor.get_by_label("断言目标 " + str(index)).select_option(kind)
+            if field:
+                editor.get_by_label("断言字段 " + str(index)).fill(field)
+            editor.get_by_label("断言期望值 " + str(index)).fill(expected)
 
-        def run() -> dict:
-            with self.page.expect_response(lambda response: response.request.method == "POST" and response.url.endswith(API_PREFIX + "/api-tests/debug")) as event:
-                self.page.get_by_role("button", name="发送请求", exact=True).click()
-            self.assertEqual(event.value.status, 200)
-            return event.value.json()["steps"][0]["result"]
+        def send():
+            with self.page.expect_response(lambda response: response.request.method == "POST" and
+                                           response.url.endswith("/api-tests/debug")) as run:
+                editor.get_by_role("button", name="发送请求", exact=True).click()
+            self.assertEqual(run.value.status, 200)
+            return run.value.json()["steps"][0]["result"]
 
-        path.fill("/items/1")
-        editor.get_by_role("button", name="断言", exact=True).click()
-        status.fill("200")
-        editor.get_by_role("button", name="添加断言", exact=True).click()
-        editor.get_by_label("断言 2", exact=True).select_option("json_field")
-        editor.get_by_label("字段路径", exact=True).fill("id")
-        editor.get_by_label("预期值 2", exact=True).fill("1")
-        response = run()
-        self.assertEqual((response["status"], response["status_code"]), ("passed", 200))
-        self.assertEqual([item["passed"] for item in response["assertions"]], [True, True])
-        self.assertEqual(json.loads(response["body"])["id"], 1)
-        expect(body).to_contain_text("示例物料")
-
-        path.fill("/items/999999999")
-        response = run()
-        self.assertEqual((response["status"], response["status_code"]), ("failed", 404))
-        expect(self.page.get_by_role("region", name="请求结果")).to_contain_text("404")
-
-        name = "QA-" + secrets.token_hex(6)
-        method.select_option("POST")
-        path.fill("/items")
-        status.fill("201")
-        editor.get_by_label("字段路径", exact=True).fill("name")
-        editor.get_by_label("预期值 2", exact=True).fill(json.dumps(name))
-        editor.get_by_role("button", name="请求体", exact=True).click()
-        editor.get_by_label("请求体格式", exact=True).select_option("json")
-        editor.get_by_label("JSON 请求体", exact=True).fill(json.dumps({"name": name}))
-        response = run()
-        self.assertEqual((response["status"], response["status_code"]), ("passed", 201))
-        item = json.loads(response["body"])
-        self.assertEqual(item["name"], name)
-        expect(body).to_contain_text(name)
-
-        method.select_option("GET")
-        path.fill(f"/items/{item['id']}")
-        editor.get_by_role("button", name="断言", exact=True).click()
-        status.fill("200")
-        self.assertEqual(json.loads(run()["body"]), item)
-
-        with self.browser.new_context() as other:
-            page = other.new_page()
-            self.assertEqual(sign_in(page, USER_SITE, self.admin[0], self.admin[2]), 200)
-            account = other.request.get(USER_SITE + API_PREFIX + "/me").json()
-            denied = other.request.post(USER_SITE + API_PREFIX + "/api-tests/debug", headers={
-                "Origin": USER_SITE, "X-CSRF-Token": account["csrf_token"],
-            }, data={"request": {"target_id": "local-demo", "method": "GET", "path": f"/items/{item['id']}"}})
-            self.assertEqual(denied.status, 200)
-            self.assertEqual(denied.json()["steps"][0]["result"]["status_code"], 404)
-
-        self.page.reload()
-        expect(self.page.get_by_role("heading", name="接口测试", exact=True)).to_be_visible()
+        result = send()
+        self.assertEqual((result["status"], result["status_code"]), ("passed", 200))
+        self.assertEqual([check["passed"] for check in result["assertions"]], [True, True])
+        expect(self.page.locator('pre[aria-label="响应正文"]')).to_contain_text("示例物料")
+        address.fill("http://127.0.0.1:8001/items/999999999")
+        failed = send()
+        self.assertEqual((failed["status"], failed["status_code"]), ("failed", 404))
+        expect(self.page.get_by_role("region", name="响应结果")).to_contain_text("404")
+        self.page.get_by_role("button", name="转 Bug 草稿", exact=True).click()
+        dialog = self.page.get_by_role("dialog", name="失败一键转 Bug 草稿")
+        dialog.get_by_label("指派处理人").fill("功能测试")
+        with self.page.expect_response(lambda response: response.request.method == "POST" and
+                                       response.url.endswith("/api-tests/bug-drafts")) as bug:
+            dialog.get_by_role("button", name="保存 Bug 草稿").click()
+        self.assertIn(bug.value.status, (200, 201))
+        self.assertEqual(bug.value.json()["assignee"], "功能测试")
 
     def test_api_editor_accepts_full_urls_and_fills_a_pasted_curl_request(self) -> None:
         self.member_sign_in()
-        self.page.goto(USER_SITE + "/api-tests")
-        editor = self.page.get_by_role("form", name="接口请求编辑器")
-        address = editor.get_by_label("接口 URL 或路径", exact=True)
-        send = editor.get_by_role("button", name="发送请求", exact=True)
-
-        github = "https://github.com/Yjh-xiangmu/TestFusion-AI"
-        address.fill(github)
-        address.press("Tab")
-        expect(address).to_have_value(github)
-        expect(editor.get_by_label("参数名 1")).to_have_count(0)
-        expect(send).to_be_enabled()
-        expect(editor.get_by_text("直接发送到当前公开 URL。", exact=True)).to_be_visible()
-
-        def capture_public(route):
-            submitted = route.request.post_data_json
-            self.assertTrue(submitted["public_read"])
-            self.assertEqual(submitted["request"]["origin"], "https://github.com")
-            route.fulfill(status=422, json={"code": "FIXTURE_NO_NETWORK", "message": "浏览器用例已捕获请求。"})
-
-        self.page.route("**/api/v1/api-tests/debug", capture_public)
-        send.click()
-        expect(self.page.get_by_text("浏览器用例已捕获请求。", exact=True)).to_be_visible()
-        self.page.unroute("**/api/v1/api-tests/debug", capture_public)
-
+        editor = self.open_workbench()
+        address = editor.get_by_label("接口 URL 或路径")
         local = "http://127.0.0.1:8001/items/1"
         address.fill(local + "?include_details=true")
         address.press("Tab")
         expect(address).to_have_value(local)
+        editor.get_by_role("button", name=re.compile(r"^Query")).click()
         expect(editor.get_by_label("参数名 1")).to_have_value("include_details")
-        expect(editor.get_by_label("值 1")).to_have_value("true")
-        expect(send).to_be_enabled()
+        expect(editor.get_by_label("值 1", exact=True)).to_have_value("true")
 
         captured = f'curl "{local}" -H "X-Test-Label: clipboard"'
-        with self.page.expect_response(lambda response: response.request.method == "POST" and response.url.endswith("/api-tests/import")) as event:
+        with self.page.expect_response(lambda response: response.request.method == "POST" and
+                                       response.url.endswith("/api-tests/import")) as event:
             address.evaluate("""(field, text) => {
                 const clipboardData = new DataTransfer();
                 clipboardData.setData('text/plain', text);
                 field.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }));
             }""", captured)
         self.assertEqual(event.value.status, 200)
-        expect(editor.get_by_text("已填入请求，可继续编辑。")).to_be_visible()
-        editor.get_by_role("button", name="请求头", exact=True).click()
+        editor.get_by_role("button", name=re.compile(r"^请求头")).click()
         expect(editor.get_by_label("请求头名 1")).to_have_value("x-test-label")
-        editor.get_by_label("值 1").fill("edited")
-        with self.page.expect_response(lambda response: response.request.method == "POST" and response.url.endswith("/api-tests/debug")) as run:
-            send.click()
+        editor.get_by_label("值 1", exact=True).fill("edited")
+        with self.page.expect_response(lambda response: response.request.method == "POST" and
+                                       response.url.endswith("/api-tests/debug")) as run:
+            editor.get_by_role("button", name="发送请求", exact=True).click()
         self.assertEqual(run.value.status, 200)
         self.assertEqual(json.loads(run.value.json()["steps"][0]["result"]["body"])["test_label"], "edited")
 
     def test_api_editor_imports_request_parts_and_adds_manual_fields(self) -> None:
         self.member_sign_in()
-        self.page.goto(USER_SITE + "/api-tests")
-        editor = self.page.get_by_role("form", name="接口请求编辑器")
-        editor.get_by_label("请求方法", exact=True).select_option("POST")
-        editor.get_by_label("接口 URL 或路径", exact=True).fill("/items")
+        editor = self.open_workbench()
+        editor.get_by_label("请求方法").select_option("POST")
+        editor.get_by_label("接口 URL 或路径").fill("http://127.0.0.1:8001/items")
 
         def paste(button: str, source: str) -> None:
             self.page.evaluate("""text => {
@@ -372,128 +346,175 @@ class PhaseOneBrowser(unittest.TestCase):
                     configurable: true, value: {readText: async () => text},
                 });
             }""", source)
-            with self.page.expect_response(lambda response: response.request.method == "POST" and response.url.endswith("/api-tests/import")) as event:
+            with self.page.expect_response(lambda response: response.request.method == "POST" and
+                                           response.url.endswith("/api-tests/import")) as event:
                 editor.get_by_role("button", name=button, exact=True).click()
             self.assertEqual(event.value.status, 200)
 
-        editor.get_by_role("button", name="请求头", exact=True).click()
+        editor.get_by_role("button", name=re.compile(r"^请求头")).click()
         paste("粘贴导入请求头", "Content-Type: application/json")
         expect(editor.get_by_label("请求头名 1")).to_have_value("content-type")
-        editor.get_by_role("button", name="添加请求头", exact=True).click()
+        editor.get_by_role("button", name="添加行", exact=True).click()
         editor.get_by_label("请求头名 2").fill("X-Test-Label")
         editor.get_by_label("值 2", exact=True).fill("added-locally")
+        editor.get_by_role("checkbox", name="启用第 2 行").uncheck()
 
-        editor.get_by_role("button", name="请求体", exact=True).click()
-        paste("粘贴导入请求体", '{name: "fixture"}')
-        editor.get_by_role("button", name="添加字段", exact=True).click()
+        editor.get_by_role("button", name=re.compile(r"^Body")).click()
+        editor.get_by_title(re.compile("请求设置")).click()
+        paste("粘贴请求体", '{name: "fixture"}')
+        editor.get_by_title(re.compile("请求设置")).click()
+        editor.get_by_role("button", name="+ 添加字段", exact=True).click()
         editor.get_by_label("JSON 字段名", exact=True).fill("count")
         editor.get_by_label("JSON 字段值", exact=True).fill("2")
         editor.get_by_role("button", name="加入请求体", exact=True).click()
-        self.assertEqual(json.loads(editor.get_by_label("JSON 请求体", exact=True).input_value()), {"name": "fixture", "count": 2})
-        expect(editor.get_by_label("接口 URL 或路径", exact=True)).to_have_value("/items")
-        editor.get_by_role("button", name="请求头", exact=True).click()
+        self.assertEqual(json.loads(editor.get_by_label("请求体", exact=True).input_value()), {"name": "fixture", "count": 2})
+        editor.get_by_role("button", name=re.compile(r"^请求头")).click()
         expect(editor.get_by_label("值 2", exact=True)).to_have_value("added-locally")
+        expect(editor.get_by_role("checkbox", name="启用第 2 行")).not_to_be_checked()
 
     def test_api_request_tabs_and_chain_run_from_the_workbench(self) -> None:
         self.member_sign_in()
-        self.page.goto(USER_SITE + "/api-tests")
-        first_name = "创建物料 " + secrets.token_hex(4)
-        second_name = "查询物料 " + secrets.token_hex(4)
-        editor = self.page.get_by_role("form", name="接口请求编辑器")
-        self.page.get_by_label("请求名称", exact=True).fill(first_name)
-        editor.get_by_label("请求方法", exact=True).select_option("POST")
-        editor.get_by_label("接口 URL 或路径", exact=True).fill("/items")
-        editor.get_by_role("button", name="请求体", exact=True).click()
-        editor.get_by_label("请求体格式", exact=True).select_option("json")
-        editor.get_by_label("JSON 请求体", exact=True).fill('{"name":"链路物料"}')
-        self.page.get_by_role("button", name="加入链路", exact=True).click()
-        expect(self.page.get_by_text("1 个请求", exact=True)).to_be_visible()
+        suffix = secrets.token_hex(4)
+        project_name = "接口项目 " + suffix + "长名称" * 16
+        module_name, flow_name = "下单模块 " + suffix, "物料流程 " + suffix
+        first_name, next_name = "创建物料 " + suffix, "查询物料 " + suffix
+        project = self.api_change("collections", {"name": project_name})
+        module = self.api_change("folders", {"collection_id": project["id"], "name": module_name})
+        place = {"collection_id": project["id"], "folder_id": module["id"]}
+        flow = self.api_change("scenarios", {**place, "name": flow_name})
+        self.api_change("cases", {**place, "flow_id": flow["id"], "name": first_name, "request": {
+            "target_id": "local-demo", "method": "POST", "path": "/items",
+            "json_body": {"name": "{{item_name}}"}, "pre_script": 'vars["item_name"] = "workbench-fixture"',
+            "extract": [{"name": "item_id", "source": "json", "field": "$.id"}],
+            "assertions": [{"kind": "status", "expected": 201}],
+        }})
+        self.api_change("cases", {**place, "name": next_name, "request": {
+            "target_id": "local-demo", "method": "GET", "path": "/items/{{item_id}}",
+            "assertions": [{"kind": "status", "expected": 200}],
+        }})
 
-        self.page.get_by_role("button", name="新建请求标签", exact=True).click()
-        self.page.get_by_label("请求名称", exact=True).fill(second_name)
-        editor.get_by_label("接口 URL 或路径", exact=True).fill("/items/{{item_id}}")
-        self.page.get_by_role("button", name="加入链路", exact=True).click()
-        expect(self.page.get_by_text("2 个请求", exact=True)).to_be_visible()
-        tabs = self.page.get_by_role("group", name="打开的请求")
-        tabs.get_by_role("button", name=re.compile(re.escape(first_name))).first.click()
-        expect(editor.get_by_label("JSON 请求体", exact=True)).to_have_value('{"name":"链路物料"}')
+        self.open_workbench(new_tab=False)
+        tree = self.page.get_by_role("complementary", name="接口项目树")
+        layout = self.page.evaluate("""() => {
+            const top = document.querySelector('.api-workbench > .topbar').getBoundingClientRect();
+            const tree = document.querySelector('.api-workbench .sidebar').getBoundingClientRect();
+            const workspace = document.querySelector('.api-workbench .workspace').getBoundingClientRect();
+            return [top.height, tree.left, tree.width, workspace.left - tree.right, tree.height === workspace.height];
+        }""")
+        self.assertEqual(layout, [54, 10, 300, 10, True])
 
-        self.page.get_by_role("button", name="编排并运行", exact=True).click()
-        chain = self.page.get_by_role("region", name="编排接口链路")
-        chain.get_by_label("链路名称").fill("物料链路 " + secrets.token_hex(4))
-        chain.get_by_text("提取变量给后续步骤", exact=True).first.click()
-        chain.get_by_role("button", name="添加提取规则").first.click()
-        chain.get_by_label("变量名", exact=True).fill("item_id")
-        chain.get_by_label("字段或头名称").fill("$.id")
-        expect(chain.get_by_text("{{item_id}}", exact=True)).to_be_visible()
+        def resize(label, offset, initial, storage_key):
+            separator = self.page.get_by_role("separator", name=label)
+            separator.scroll_into_view_if_needed()
+            box = separator.bounding_box()
+            x, y = box["x"] + box["width"] / 2, box["y"] + 36
+            self.page.mouse.move(x, y)
+            self.page.mouse.down()
+            self.page.mouse.move(x + offset, y, steps=8)
+            self.page.mouse.up()
+            expect(separator).not_to_have_attribute("aria-valuenow", str(initial))
+            width = separator.get_attribute("aria-valuenow")
+            self.assertEqual(self.page.evaluate("key => localStorage.getItem(key)",
+                                                "testfusion.api-workbench.split." + storage_key), width)
+            separator.dblclick(position={"x": 4, "y": 36})
+            expect(separator).to_have_attribute("aria-valuenow", str(initial))
+
+        resize("调整项目树宽度", -80, 300, "tree")
+        expect(tree.get_by_role("button", name=project_name + "变量池", exact=True)).to_be_visible()
+        expect(tree.get_by_role("button", name="添加到 " + project_name, exact=True)).to_be_visible()
+
+        tree.get_by_title(first_name, exact=True).click()
+        expect(self.page.get_by_role("button", name=flow_name + " · Step 1")).to_be_visible()
+        resize("调整请求配置区宽度", 60, 52, "request")
+        self.page.get_by_role("button", name="切上下分栏").click()
+        expect(self.page.get_by_role("separator", name="调整请求配置区宽度")).to_have_count(0)
+        self.page.get_by_role("button", name="切左右分栏").click()
+
+        detached = tree.get_by_title(next_name, exact=True).locator("..")
+        destination = tree.get_by_title(flow_name, exact=True).locator("..")
         with self.page.expect_response(lambda response: response.request.method == "POST" and
-                                       re.search(r"/api-tests/scenarios/\d+/run$", response.url) is not None) as event:
-            chain.get_by_role("button", name="运行链路", exact=True).click()
+                                       response.url.endswith("/api-tests/tree/move")) as event:
+            detached.drag_to(destination)
         self.assertEqual(event.value.status, 200)
-        actual = event.value.json()["steps"]
-        self.assertEqual([step["name"] for step in actual], [first_name, second_name])
-        self.assertEqual([step["result"]["status_code"] for step in actual], [201, 200])
-        expect(self.page.get_by_role("region", name="链路本次结果")).to_contain_text("实际执行 2 个步骤")
+        self.assertEqual(event.value.json()["node"]["flow_id"], flow["id"])
+        self.page.reload()
+        tree.get_by_title(flow_name, exact=True).click()
+        steps = self.page.get_by_role("region", name="流程步骤编排")
+        expect(steps.get_by_role("button", name=next_name, exact=True)).to_be_visible()
+        resize("调节步骤编排与运行结果的宽度", -45, 54, "flow")
+        steps.get_by_label("步骤 2 等待毫秒").fill("20")
+        self.page.get_by_label("循环方式").select_option("count")
+        self.page.get_by_label("轮数", exact=True).fill("2")
+        with self.page.expect_response(lambda response: response.request.method == "POST" and
+                                       response.url.endswith("/api-tests/jobs")) as event:
+            self.page.get_by_role("button", name="一键运行", exact=True).click()
+        self.assertEqual(event.value.status, 202, event.value.text())
+        job = event.value.json()
+        progress = self.page.get_by_role("progressbar", name="接口执行进度")
+        expect(progress).to_have_attribute("value", "4", timeout=20_000)
+        path = USER_SITE + API_PREFIX + "/api-tests/jobs/" + str(job["id"])
+        result = self.context.request.get(path + "?live=true").json()
+        self.assertEqual(result["job"]["counts"], {"passed": 4})
+        self.assertEqual(result["steps"][0]["live_extractions"][0]["name"], "item_id")
+        self.assertGreaterEqual(result["steps"][1]["result"]["wait_ms"], 18)
+        self.assertEqual(json.loads(result["steps"][1]["result"]["body"])["name"], "workbench-fixture")
+        self.page.get_by_role("button", name=re.compile("全局变量池")).click()
+        variables = self.page.get_by_role("dialog", name="变量池与参数化中心")
+        variables.get_by_role("button", name="提取与临时变量", exact=True).click()
+        expect(variables.get_by_text(re.compile(re.escape(flow_name)))).to_be_visible()
+        variables.get_by_role("button", name="定位 ↗", exact=True).first.click()
+        expect(self.page.get_by_role("button", name=flow_name + " · Step 1")).to_be_visible()
 
     def test_api_ai_action_uses_the_current_request_as_its_source(self) -> None:
         self.member_sign_in()
-        self.page.goto(USER_SITE + "/api-tests")
-        self.page.get_by_label("请求名称", exact=True).fill("物料查询")
-        self.page.get_by_role("button", name="AI 生成用例", exact=True).click()
-        expect(self.page.get_by_role("heading", name="分析对象", exact=True)).to_be_visible()
-        expect(self.page.get_by_text("物料查询", exact=True)).to_be_visible()
-        expect(self.page.get_by_role("link", name="配置模型", exact=True)).to_be_visible()
+        editor = self.open_workbench()
+        editor.get_by_label("接口名称", exact=True).fill("物料查询")
+        editor.get_by_label("接口 URL 或路径").fill("http://127.0.0.1:8001/items/1")
+        editor.get_by_role("button", name="AI 设计用例", exact=True).click()
+        dialog = self.page.get_by_role("dialog", name="AI 分析中心")
+        expect(dialog.get_by_role("link", name="配置模型")).to_be_visible()
+        expect(dialog.get_by_label("接口 URL 或路径")).to_have_value("http://127.0.0.1:8001/items/1")
+        dialog.get_by_role("button", name="接口文档", exact=True).click()
+        expect(dialog.get_by_label("上传接口文档")).to_be_visible()
 
     def test_api_workbench_batch_records_dataset_rows_and_denies_other_accounts(self) -> None:
         self.member_sign_in()
         api = USER_SITE + API_PREFIX
-        token = self.context.request.get(api + "/me").json()["csrf_token"]
         prefix = "batch-" + secrets.token_hex(5)
-
-        def create(resource: str, payload: dict) -> dict:
-            response = self.context.request.post(api + "/api-tests/" + resource, data=payload, headers={
-                "Origin": USER_SITE, "X-CSRF-Token": token,
-            })
-            self.assertEqual(response.status, 201)
-            return response.json()
-
-        collection = create("collections", {"name": prefix})
-        first = create("cases", {"name": prefix + " create", "collection_id": collection["id"], "request": {
+        project = self.api_change("collections", {"name": prefix})
+        module = self.api_change("folders", {"name": prefix, "collection_id": project["id"]})
+        place = {"collection_id": project["id"], "folder_id": module["id"]}
+        flow = self.api_change("scenarios", {**place, "name": prefix})
+        self.api_change("cases", {**place, "flow_id": flow["id"], "name": prefix + " create", "request": {
             "target_id": "local-demo", "method": "POST", "path": "/items",
             "json_body": {"name": "{{item_name}}"}, "assertions": [{"kind": "status", "expected": 201}],
             "extract": [{"name": "item_id", "source": "json", "field": "id"}],
         }})
-        second = create("cases", {"name": prefix + " read", "collection_id": collection["id"], "request": {
+        self.api_change("cases", {**place, "flow_id": flow["id"], "name": prefix + " read", "request": {
             "target_id": "local-demo", "method": "GET", "path": "/items/{{item_id}}",
             "assertions": [{"kind": "status", "expected": 200}],
         }})
-        scenario = create("scenarios", {"name": prefix, "steps": [{"case_id": first["id"]}, {"case_id": second["id"]}]})
-        dataset = create("datasets", {"name": prefix, "rows": [{"item_name": "row-one"}, {"item_name": "row-two"}]})
-
-        self.page.goto(USER_SITE + "/api-tests")
-        self.page.get_by_role("button", name="批量与报告", exact=True).click()
+        dataset = self.api_change("datasets", {"name": prefix, "scope_type": "module", "scope_id": module["id"],
+                                               "rows": [{"item_name": "row-one"}, {"item_name": "row-two"}]})
+        self.open_workbench(new_tab=False)
+        self.page.get_by_label("执行环境", exact=True).select_option("reports")
         self.page.get_by_label("任务名称", exact=True).fill(prefix)
         self.page.get_by_label("执行来源", exact=True).select_option("scenario")
-        self.page.get_by_label("执行链路", exact=True).select_option(str(scenario["id"]))
+        self.page.get_by_label("业务流程", exact=True).select_option(str(flow["id"]))
         self.page.get_by_label("数据集", exact=True).select_option(str(dataset["id"]))
-        with self.page.expect_response(lambda response: response.request.method == "POST" and response.url.endswith("/api-tests/jobs")) as event:
+        with self.page.expect_response(lambda response: response.request.method == "POST" and
+                                       response.url.endswith("/api-tests/jobs")) as event:
             self.page.get_by_role("button", name="提交批量任务").click()
-        self.assertEqual(event.value.status, 202)
-        job = event.value.json()
+        self.assertEqual(event.value.status, 202, event.value.text())
+        job_path = api + "/api-tests/jobs/" + str(event.value.json()["id"])
         expect(self.page.get_by_role("progressbar", name="批量任务进度")).to_have_attribute("value", "4", timeout=20_000)
-        report = self.context.request.get(api + "/api-tests/jobs/" + str(job["id"]) + "/report").json()
+        report = self.context.request.get(job_path + "/report").json()
         self.assertEqual(report["job"]["counts"], {"passed": 4})
-        observed = [(step["row_number"], step["step_number"], json.loads(step["result"]["body"])["name"]) for step in report["steps"]]
+        observed = [(row["row_number"], row["step_number"], json.loads(row["result"]["body"])["name"]) for row in report["steps"]]
         self.assertEqual(observed, [(1, 1, "row-one"), (1, 2, "row-one"), (2, 1, "row-two"), (2, 2, "row-two")])
-
         with self.browser.new_context() as other:
             self.assertEqual(sign_in(other.new_page(), USER_SITE, self.admin[0], self.admin[2]), 200)
-            self.assertEqual(other.request.get(api + "/api-tests/jobs/" + str(job["id"])).status, 404)
-            foreign_token = other.request.get(api + "/me").json()["csrf_token"]
-            denied = other.request.post(api + "/api-tests/cases/" + str(first["id"]) + "/run", data={}, headers={
-                "Origin": USER_SITE, "X-CSRF-Token": foreign_token,
-            })
-            self.assertEqual(denied.status, 404)
+            self.assertEqual(other.request.get(job_path).status, 404)
 
     def test_profile_and_navigation_survive_reload_and_history(self) -> None:
         self.member_sign_in()

@@ -102,9 +102,13 @@ class ModelCredential:
     key_ciphertext: bytes = field(repr=False)
 
 
+def credential_cipher() -> Fernet:
+    return Fernet(os.environ.get("AI_CONFIG_ENCRYPTION_KEY", "").encode("ascii"))
+
+
 def _box() -> Fernet:
     try:
-        return Fernet(os.environ.get("AI_CONFIG_ENCRYPTION_KEY", "").encode("ascii"))
+        return credential_cipher()
     except (ValueError, UnicodeError):
         raise ApiError(503, "AI_KEY_STORE_UNAVAILABLE", "模型密钥存储暂不可用，请检查本机加密配置。") from None
 

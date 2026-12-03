@@ -48,55 +48,54 @@ try {
 
 ### 接口测试体验
 
-在 PowerShell 启动测试配置。它使用 `testfusion_ai_test`。省略 `-TestDatabase` 会启动使用 `testfusion_ai` 的体验配置。切换前先停止当前环境。
+在 PowerShell 启动测试库 `testfusion_ai_test`。切换环境前先停止当前服务。省略 `-TestDatabase` 可启动体验库 `testfusion_ai`。
 
 ```powershell
 & 'E:\TestFusion AI\scripts\Stop-TestFusion.ps1'
 & 'E:\TestFusion AI\scripts\Start-TestFusion.ps1' -TestDatabase
 ```
 
-1. 登录后打开 [接口测试](http://127.0.0.1:5173/api-tests)。在「接口 URL 或路径」可直接填写完整 URL 或相对路径。可以在地址栏按 Ctrl+V，或点击「粘贴识别」填入浏览器请求或 cURL。识别后的查询参数、请求头和请求体可手动修改。测试配置下可发送 `GET http://127.0.0.1:8001/items/1?include_details=true`，检查查询参数是否填表，再查看响应和实际请求。
-2. 在「导入」粘贴浏览器 Network 请求详情、URL、cURL，或导入 HAR、OpenAPI/Swagger JSON、Postman 集合 JSON。先查看预填字段和断言，再打开调试或勾选入库。文档范围较大时按接口分批导入，每次最多预览 24 条。
-3. 新建 `POST /items`，填写 `{"name":"验收物料"}` 并断言 201，点击「加入链路」。用请求标签栏的加号新建 `GET /items/{{item_id}}`，也点击「加入链路」。点「编排并运行」，在第一步把响应字段 `$.id` 提取为 `item_id`，然后点「运行链路」。点击步骤可查看响应与断言。
-4. 在「测试数据集」粘贴 `[{"item_name":"一号物料"},{"item_name":"二号物料"}]` 作为 JSON 并保存。把上述 POST 请求改为 `{"name":"{{item_name}}"}`，保存请求，在「批量与报告」选择接口链路和数据集后提交。
-5. 在「运行记录」或「批量与报告」选中一个收到 HTTP 响应但未通过的步骤，生成 Bug 草稿。单次和批量报告可下载为 JSON。用例或集合可导出由本机 TestFusion 执行的 Requests/Pytest 脚本。
+1. 登录后打开「接口测试」。填完整 HTTP 或 HTTPS URL 即可手动发送。可以直接在地址栏粘贴浏览器 Network 请求或 cURL，也可以分别在「请求头」和「Body」粘贴、修改和添加字段。测试配置可用 `GET http://127.0.0.1:8001/items/1?include_details=true` 查看实际响应。[接口测试](http://127.0.0.1:5173/api-tests)
+2. 在顶部新建项目，通过项目的「+」新建模块。模块下可以新建单接口和业务流程。从树中拖动接口可更换位置或调整顺序，用右键菜单的「复制到…」可复制接口或整条流程。
+3. 测试长链路时，在流程里新建或引入步骤。测试配置可以用 `POST /items` 创建物料，在「后置提取」里将 `$.id` 保存为 `item_id`，然后用 `GET /items/{{item_id}}` 查询。流程页设置轮数、等待及失败策略，点「一键运行」查看逐轮结果。步骤标签的面包屑可返回流程。
+4. 从顶部、项目或模块的变量池入口，管理固定变量、动态随机、Python 和 CSV 数据。从接口的「接口变量」管理私有值。CSV 表头可在请求中用 `{{列名}}` 引用。单接口可点「循环运行」，失败的步骤可生成 Bug 草稿。
+5. 用「导入」可预览浏览器请求、URL、cURL、HAR、OpenAPI/Swagger JSON 和 Postman 导出文件。左侧项目操作和单接口支持导出 Pytest。批量结果可下载为 JSON。
 
-本地物料演示服务仅在测试配置中启动，监听 `127.0.0.1:8001`。演示物料随进程重启清空，工作台中的配置与执行证据保存在数据库。
+测试配置自动启动隔离的本地演示服务。演示物料随进程重启清空，已保存的接口、流程和执行记录存放在当前数据库。
 
-用 Windows 本机脚本启动后，公开地址可以直接填完整 URL 并发送单次匿名 GET 或 HEAD。HTTP 与 HTTPS 按地址的原协议发送，支持默认端口、查询参数及常用浏览器请求头。右侧显示实际 HTTP 状态和响应。需要复用的执行环境位于页顶「高级设置」，单条请求的授权目标和超时位于「高级请求设置」。
+#### 配置长链路的执行目标
 
-请求标签可并排保留当前工作中的请求。同一链路可从「添加请求」勾选多条现有用例，支持拖动或上移下移排序。调试器的「加入链路」会保存当前请求，链路步骤引用该请求。点击「运行链路」会先保存当前编排，再使用顶部选定的执行环境发送。
-
-#### 分别编辑请求头和请求体
-
-- 在「请求头」复制 `Content-Type: application/json` 一类的文本，点击「粘贴导入请求头」。点击「＋ 添加请求头」可补一行。也支持粘贴 JSON 键值对象。
-- 对 POST 等请求，在「请求体」点击「粘贴导入请求体」可填入 JSON 或浏览器 Network 的 Payload。点击「＋ 添加字段」再填写名称和值，确认后追加到 JSON 对象或表单。账号与密码等凭证识别为变量引用，实际值在对应的「环境与变量」里配置。
-- 在「断言」添加 HTTP 状态码等于 `200`，或用 JSON 字段断言核对业务值。在「响应提取」填写实际响应字段路径和变量名。若登录响应为 `data.token`，可将其提取为 `access_token`，并在同一场景下一步的 Bearer 鉴权中引用。
-
-#### 接入真实测试服务
-
-先启动自己管理的测试服务。登录对应环境后可通过本机 `/api/v1/me` 查到显式授权的账号 ID。以下以账号 `123` 和本机服务 `8100` 为示例，在同一个 PowerShell 会话设置目标后重启 TestFusion AI。
+业务流程和循环执行需要账号及路由授权。以下示例仅使用本机端口 `8100` 和账号 `123`。更换配置前先停止当前进程。
 
 ```powershell
 & 'E:\TestFusion AI\scripts\Stop-TestFusion.ps1'
 $env:API_TEST_TARGETS_ENABLED = 'true'
-$env:API_TEST_TARGETS_JSON = '[{"id":"qa-service","name":"本机测试服务","origin":"http://127.0.0.1:8100","address":"127.0.0.1","user_ids":[123],"routes":[{"method":"POST","path":"/login"},{"method":"POST","path":"/orders"},{"method":"GET","path":"/orders/{id}"}]}]'
+$env:API_TEST_TARGETS_JSON = '[{"id":"qa-service","name":"本机测试服务","origin":"http://127.0.0.1:8100","address":"127.0.0.1","user_ids":[123],"routes":[{"method":"GET","path":"/items/{id}"}]}]'
 & 'E:\TestFusion AI\scripts\Start-TestFusion.ps1' -TestDatabase
 ```
 
-替换为自己的账号 ID、测试地址和明确的方法、路径。登录后在「环境与变量」新建绑定该目标的环境，填入测试账号的变量，勾选「敏感值」保存凭证。用例用 `{{变量名}}` 引用，场景可以从登录响应提取敏感 Token，供同一授权目标下的后续步骤使用。真实目标配置默认关闭。HTTP 目标使用固定 IPv4，HTTPS 可配置服务域名和固定 IPv4，并校验服务证书。
+使用自己的账号 ID 和测试服务的方法、路径及地址。完整 URL 可自动匹配授权目标，相对路径使用请求关联目标或顶部选择的环境。环境可以保存测试凭证变量，同一授权目标内的流程步骤可以传递专用测试账号的响应 Token。
 
-授权公网 HTTP 测试服务时，在该目标的 JSON 对象中加入 `"allow_public_http": true`。`origin` 使用实际公网 IPv4 和端口，`address` 填同一个 IPv4。`user_ids` 和 `routes` 指定允许测试的账号、方法和路径。登录时仅使用专用测试账号，HTTP 会以明文传输请求内容。
+### 项目数据库与 SQL
 
-已授权的接口可按完整 URL 匹配目标并执行。所选环境地址不同时，可切换到匹配的环境，或在调试页点击「使用当前环境地址」。相对路径按所选环境或请求关联的授权目标执行。
+在「接口测试」点击项目行的「＋」→「配置数据库」，新增 MySQL 连接。可先用主机、端口和账号测试服务器登录，再填写数据库名后测试和保存。编辑时密码留空会保留原密码。同一个项目可以保存多个连接。
+
+从同一菜单打开「SQL 执行器」，选择连接，展开表名查看字段或生成前 20 行查询。SQL 默认只读，关闭后可在确认框中批准单条 `INSERT`、`UPDATE` 或 `DELETE`。结果最多返回 200 行。为业务库分配仅有目标库权限的 MySQL 账号。
+
+`0008_api_project_databases` 由启动脚本运行 `python -m alembic upgrade head` 应用。先停止当前平台，再选择以下一种启动方式。
+
+| 平台数据库 | PowerShell 启动命令 |
+| --- | --- |
+| 主库 `testfusion_ai` | `& 'E:\TestFusion AI\scripts\Start-TestFusion.ps1'` |
+| 测试库 `testfusion_ai_test` | `& 'E:\TestFusion AI\scripts\Start-TestFusion.ps1' -TestDatabase` |
 
 ### AI 模型配置
 
-登录后打开「AI 模型配置」，选择 OpenAI 或 DeepSeek，输入配置名、模型 ID 和自己的 API Key。保存后可点击「验证连接」检查当前凭证能否发现指定模型。API Key 加密保存，编辑时留空保留已保存的值。Windows 启动脚本为两个数据库环境分别生成本机加密密钥。
+登录后打开「AI 模型配置」，填写供应商、模型 ID 和 API Key。保存后可验证连接。密钥按数据库环境加密存放。
 
-在当前请求点「AI 生成用例」，或从导入预览点「用 AI 分析」。选择已配置且支持 JSON 输出的模型，填测试重点，确认共享字段结构后生成草稿。审核时可以逐条改名称和预期 HTTP 状态码，勾选「确认入库」或「入库并加入链路」。模型配置在新标签页打开，返回后可刷新模型列表。
+从「AI 分析中心」粘贴或上传接口文档，也可以选择「需求 + 接口」并带入当前请求。先确认、编辑或补充测试点，再生成用例。核对每条用例的请求改动和预期状态码后，选择项目和模块入库。变量池的「AI 变量规则」用同一模型配置生成可预览的变量定义。
 
-如果端口已占用，按脚本输出核对占用进程。如果 API 未就绪，检查 `storage/phase1/` 下的运行日志及项目 MySQL 状态。完整实测命令和结果见 [平台测试报告](docs/TEST_REPORT.md)。
+完整实测命令及结果见 [平台测试报告](docs/TEST_REPORT.md)。
 
 ## 开发文档
 

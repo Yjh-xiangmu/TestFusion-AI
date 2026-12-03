@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useApiConfirmation } from './apiConfirmation'
 import { computed, ref, shallowRef, watch } from 'vue'
 import StatusMessage from './shared/StatusMessage.vue'
 import ApiResponseView from './ApiResponseView.vue'
@@ -10,6 +11,8 @@ import {
 
 const props = defineProps<{ mode: 'runs' | 'bugs'; workspace: Workspace; runId?: number }>()
 const emit = defineEmits<{ refresh: [] }>()
+const confirm = useApiConfirmation()
+const severityLabels = { fatal: '致命', major: '严重', normal: '一般' }
 const runId = ref<number>()
 const resultIndex = ref(0)
 const olderRuns = shallowRef<RunRecord[]>([])
@@ -86,7 +89,7 @@ async function loadDrafts() {
 
 async function deleteDraft() {
   const item = selectedDraft.value
-  if (!item || !window.confirm('删除 Bug 草稿「' + item.title + '」？')) return
+  if (!item || !await confirm('删除 Bug 草稿「' + item.title + '」？')) return
   await operation(async () => {
     await apiWrite('/bug-drafts/' + item.id, 'DELETE')
     drafts.value = drafts.value.filter(draft => draft.id !== item.id)
@@ -151,6 +154,10 @@ function downloadRun(run: RunRecord) {
             <button class="button secondary api-danger" type="button" :disabled="busy" @click="deleteDraft">删除草稿</button>
           </div>
           <p class="api-muted">证据来源 {{ selectedDraft.source }}</p>
+          <p v-if="selectedDraft.severity || selectedDraft.assignee" class="api-muted">
+            <span v-if="selectedDraft.severity">严重程度 {{ severityLabels[selectedDraft.severity] }}</span>
+            <span v-if="selectedDraft.assignee"> · 建议处理人 {{ selectedDraft.assignee }}</span>
+          </p>
         </section>
         <ApiResponseView :result="selectedDraft.result" />
       </div>

@@ -21,6 +21,7 @@ const sidebar = ref<HTMLElement>()
 const mobileToggle = ref<HTMLButtonElement>()
 const mobileClose = ref<HTMLButtonElement>()
 const mobileViewport = window.matchMedia('(max-width: 700px)')
+const isWorkbench = computed(() => route.path === '/api-tests')
 const group = computed(() => props.groups.find(({ items }) => items.some(({ path }) => path === route.path)))
 const title = computed(() => String(route.meta.title ?? '页面未找到'))
 const initial = computed(() => account.value?.username.slice(0, 1).toUpperCase())
@@ -81,7 +82,7 @@ async function logout() {
 </script>
 
 <template>
-  <div class="app-shell" :class="{ 'nav-collapsed': collapsed, 'mobile-open': mobileOpen, 'admin-shell': admin }">
+  <div class="app-shell" :class="{ 'nav-collapsed': collapsed, 'mobile-open': mobileOpen, 'admin-shell': admin, 'workbench-shell': isWorkbench }">
     <a class="skip-link" href="#main-content" @click.prevent="main?.focus()">跳到主要内容</a>
     <button v-if="mobileOpen" type="button" class="nav-scrim" aria-label="关闭导航" @click="closeNavigation()"></button>
     <aside ref="sidebar" class="sidebar" id="app-sidebar" @keydown.esc="closeNavigation()">
@@ -142,7 +143,7 @@ async function logout() {
           <button class="icon-button" type="button" title="退出登录" aria-label="退出登录" @click="openLogout"><LogOut :size="17" aria-hidden="true" /></button>
         </div>
       </header>
-      <main id="main-content" ref="main" tabindex="-1" class="page-content"><slot /></main>
+      <main id="main-content" ref="main" tabindex="-1" class="page-content" :class="{ 'page-content-workbench': isWorkbench }"><slot /></main>
     </div>
     <dialog ref="confirming" class="logout-dialog" aria-labelledby="exit-title" @cancel.prevent="!busy && confirming?.close()">
       <h2 id="exit-title">退出登录</h2>

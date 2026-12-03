@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useApiConfirmation } from './apiConfirmation'
 import { computed, ref, shallowReactive, shallowRef, watch } from 'vue'
 import { FileText, GitBranch, Play, Sparkles } from '@lucide/vue'
 import { RouterLink } from 'vue-router'
@@ -21,14 +22,17 @@ type Location = { collection_id: number | null; folder_id: number | null }
 const props = defineProps<{
   mode: 'import' | 'ai'; library: Library; cases: ApiCase[]; source?: ImportDraft; sourceLocation: Location
   observedResponse?: ObservedResponse | null; environmentId: number | null; sessionVariables?: DataRow
+  review?: Analysis
 }>()
 const emit = defineEmits<{
   open: [item: ImportDraft]; openSaved: [item: ApiCase]; analyze: [item: ImportDraft]
   useCurrent: []; showRequest: []; saved: [items: ApiCase[]]; addToChain: [items: ApiCase[]]
   recordRun: [run: RunRecord]; refresh: []
+  openAiCenter: []
 }>()
 
-const importEngine = ref<'ai' | 'rule'>('ai')
+const importEngine = ref<'ai' | 'rule'>('rule')
+const confirm = useApiConfirmation()
 const docMode = ref<'cases' | 'endpoints'>('cases')
 const docBaseUrl = ref('')
 const docObjective = ref('')
@@ -79,11 +83,11 @@ const savedCases = computed(() => new Map(props.cases.map(item => [item.id, item
 const unsaved = computed(() => rows.value.filter(item => item.savedId === undefined))
 const savedRows = computed(() => rows.value.filter(item => item.savedId !== undefined))
 const folders = computed(() => props.library.folders.filter(item => item.collection_id === collectionId.value))
-const formats = { browser: '浏览器请求 / HAR / fetch', curl: 'cURL', openapi: 'OpenAPI / Swagger JSON', postman: 'Postman 集合 JSON' }
+const formats = { browser: '浏览器请求 / HAR / fetch', curl: 'cURL', openapi: 'OpenAPI / Swagger JSON', postman: 'Postman JSON' }
 const locations = { path: '路径', query: '查询参数', header: '请求头', body: 'JSON 请求体', form: '表单' }
 const categories: Record<string, string> = {
   normal: '正常流程', required: '缺少必填', type: '数据类型', boundary: '边界值',
-  auth: '鉴权行为', duplicate: '重复提交', business: '业务规则',
+  auth: '鉴权行为', duplicate: '重复提交', business: '业务规则', malformed: '畸形 JSON',
 }
 const presets = [
   { label: '全面回归用例', goal: '覆盖正常流程、关键必填缺失、字段类型错误、边界值与鉴权校验，并结合响应生成字段断言。' },
@@ -95,11 +99,23 @@ let rowId = 0
 watch([() => props.mode, importEngine], ([mode, engine]) => {
   error.value = ''
   notice.value = ''
-  if (mode === 'ai' || engine === 'ai') void loadModels()
+  if (!props.review && (mode === 'ai' || engine === 'ai')) void loadModels()
 }, { immediate: true })
 watch(collectionId, () => {
   if (folderId.value !== null && !folders.value.some(item => item.id === folderId.value)) folderId.value = null
 })
+watch(() => props.review, result => {
+  if (!result) return
+  generations.value = entries(result.drafts)
+  aiSelection.value = generations.value.map(item => item.id)
+  aiSummary.value = result.summary
+  aiNotes.value = result.notes
+  generatedFor.value = '已确认的测试点'
+  collectionId.value = props.sourceLocation.collection_id
+  folderId.value = props.sourceLocation.folder_id
+  error.value = ''
+  notice.value = ''
+}, { immediate: true })
 
 async function operation(callback: () => Promise<void>) {
   if (busy.value) return
@@ -179,7 +195,7 @@ function passSummary(run: RunRecord): string {
 }
 
 async function parseByRule() {
-  if (imports.value.some(item => item.savedId === undefined) && !window.confirm('替换当前的导入预览？')) return
+  if (imports.value.some(item => item.savedId === undefined) && !await confirm('替换当前的导入预览？')) return
   await operation(async () => {
     const kind = format.value === 'auto' ? detectImportFormat(text.value) : format.value
     const result = await apiWrite<{ drafts: ImportDraft[] }>('/import', 'POST', { format: kind, text: text.value })
@@ -197,7 +213,7 @@ async function analyzeDocByAi() {
   const model = modelId.value
   if (!model || !consent.value) return
   if (!docBase64.value && !text.value.trim()) return
-  if (imports.value.some(item => item.savedId === undefined) && !window.confirm('替换当前尚未入库的文档分析草稿？')) return
+  if (imports.value.some(item => item.savedId === undefined) && !await confirm('替换当前尚未入库的文档分析草稿？')) return
   await operation(async () => {
     generating.value = true
     let result: Analysis
@@ -211,7 +227,7 @@ async function analyzeDocByAi() {
         mode: docMode.value,
         objective: docObjective.value.trim(),
         share_metadata: true,
-      }, 85_000)
+      }, 250_000)
     } finally {
       generating.value = false
     }
@@ -243,7 +259,7 @@ async function generate() {
   const base = props.source
   const destination = props.sourceLocation
   if (!model || !base || !consent.value) return
-  if (generations.value.some(item => item.savedId === undefined) && !window.confirm('替换当前尚未入库的 AI 草稿？')) return
+  if (generations.value.some(item => item.savedId === undefined) && !await confirm('替换当前尚未入库的 AI 草稿？')) return
   await operation(async () => {
     generating.value = true
     let result: Analysis
@@ -255,7 +271,7 @@ async function generate() {
         share_metadata: true,
         model_config_id: model,
         objective: objective.value.trim(),
-      }, 50_000)
+      }, 190_000)
     } finally {
       generating.value = false
     }
@@ -402,10 +418,10 @@ async function runSingle(entry: Entry) {
   <div class="api-stack">
     <StatusMessage :message="error || notice" :tone="error ? 'error' : 'success'" />
 
-    <section v-if="mode === 'import'" class="surface api-card">
+    <section v-if="mode === 'import' && !review" class="surface api-card">
       <div class="api-section-heading">
         <div class="segmented">
-          <button type="button" :class="{ active: importEngine === 'ai' }" @click="importEngine = 'ai'">
+          <button type="button" :class="{ active: importEngine === 'ai' }" @click="emit('openAiCenter')">
             AI 智能分析文档（任意格式）
           </button>
           <button type="button" :class="{ active: importEngine === 'rule' }" @click="importEngine = 'rule'">
@@ -490,7 +506,7 @@ async function runSingle(entry: Entry) {
       </form>
     </section>
 
-    <div v-else class="api-ai-layout">
+    <div v-else-if="!review" class="api-ai-layout">
       <section class="surface api-card">
         <div class="api-section-heading"><h2>分析对象</h2><button class="button secondary" type="button" :disabled="busy" @click="emit('showRequest')">返回调试</button></div>
         <template v-if="source">
@@ -544,11 +560,11 @@ async function runSingle(entry: Entry) {
         <p class="api-muted">共 {{ rows.length }} 条 · 已勾选 {{ selected.length }} 条待入库</p>
       </div>
       <div class="api-columns">
-        <label class="field">入库集合<select v-model="collectionId" :disabled="busy">
+        <label class="field">入库项目<select v-model="collectionId" :disabled="busy">
           <option :value="null">未归类</option><option v-for="item in library.collections" :key="item.id" :value="item.id">{{ item.name }}</option>
         </select></label>
-        <label class="field">入库目录<select v-model="folderId" :disabled="busy || collectionId === null">
-          <option :value="null">集合根目录</option><option v-for="item in folders" :key="item.id" :value="item.id">{{ item.name }}</option>
+        <label class="field">入库模块<select v-model="folderId" :disabled="busy || collectionId === null">
+          <option :value="null">项目下</option><option v-for="item in folders" :key="item.id" :value="item.id">{{ item.name }}</option>
         </select></label>
         <label v-if="library.targets.length" class="field">绑定授权目标（可选）<select v-model="targetId" :disabled="busy">
           <option value="">直接保留原 URL</option><option v-for="item in library.targets" :key="item.id" :value="item.id">{{ item.name }}</option>
@@ -561,7 +577,7 @@ async function runSingle(entry: Entry) {
           <Play :size="14" aria-hidden="true" /> {{ runningBatch ? '正在逐条执行…' : selected.length ? '入库并立即运行' : '全部重新运行' }}
         </button>
         <button class="button secondary" type="button" :disabled="busy || !selected.length" @click="adopt()">仅确认入库</button>
-        <button class="button secondary" type="button" :disabled="busy || !selected.length" @click="adopt(true)"><GitBranch :size="14" aria-hidden="true" /> 入库并加入链路</button>
+        <button class="button secondary" type="button" :disabled="busy || !selected.length" @click="adopt(true)"><GitBranch :size="14" aria-hidden="true" /> 入库并加入流程</button>
       </div>
       <article v-for="item in rows" :key="item.id" class="api-row api-draft-card">
         <div class="api-section-heading">

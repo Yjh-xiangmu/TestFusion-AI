@@ -107,3 +107,11 @@
 新增链路步骤数量、旧提取规则兼容、敏感提取和工作台浏览器验收用例。浏览器用例覆盖两个请求标签、链路从创建到变量传递、逐步响应和当前请求进入 AI 分析。链路验收目标为本机演示服务，AI 功能用例进入模型选择页。按用户要求，本轮未运行构建、启动、测试或模型调用。
 
 更新公开地址的回归覆盖。HTTP/HTTPS 分别检查原协议、DNS 固定及参数传递，验证混合内外网 DNS 结果及非匿名请求的拒绝。浏览器回归在客户端捕获公开访问请求，随后以本机演示服务验证原入口。按用户要求，本轮未执行构建、启动、测试或请求百度。
+
+## 项目业务数据库与 SQL 执行器（2026-12-03）
+
+- 前端在 `frontend` 执行 `npm run build`，类型检查及生产构建通过。
+- 在隔离库 `testfusion_ai_test` 使用其迁移账号执行 `python -m alembic upgrade head` 和 `python -m alembic current`，API 报告 `0008_api_project_databases` 就绪。
+- 后端在 `TF_TEST_MYSQL=1`、`TF_TEST_PROJECT_DATABASE_BROWSER=1`、`TF_TEST_API_DEMO=1` 下执行 `pytest -q -rs`，107 项通过。浏览器覆盖项目菜单、测试及保存连接、查看表字段、只读拦截和确认写入。真实 MySQL 集成覆盖双项目与双账号隔离、错误密码、端口不可达、200 行截断、主库保护和级联删除。外部连接失败后保存接口和使用本机授权演示目标调试均通过。
+- 从运行中的测试工作台调用「测试连接」，用户授权的本机 3306 和远程 3306 均返回 HTTP 200，MySQL 版本分别为 8.0.26 和 8.0.45。两次临时验证后，验收项目的已保存连接数为零。实际增删改查使用合成测试库数据。
+- 使用常见 MySQL 元数据查询语法和 `utf8mb4_general_ci`。MySQL 5.6、5.7 尚未实机验证，当前 PyMySQL 官方支持范围从 5.7 开始。[PyMySQL 兼容范围](https://pymysql.readthedocs.io/en/latest/user/installation.html)

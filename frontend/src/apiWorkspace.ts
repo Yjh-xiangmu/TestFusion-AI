@@ -11,13 +11,50 @@ export type Assertion =
 export type Outcome = 'completed' | 'passed' | 'failed' | 'error'
 export type Method = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' | 'HEAD' | 'OPTIONS'
 export type BodyMode = 'none' | 'json' | 'form' | 'multipart' | 'raw'
-export type Pair = { name: string; value: string }
+export type Pair = { name: string; value: string; enabled?: boolean }
 export type Auth =
   | { kind: 'none' }
   | { kind: 'bearer'; token: string }
   | { kind: 'basic'; username: string; password: string }
   | { kind: 'api_key'; name: string; value: string }
-export type Extraction = { name: string; source: 'json' | 'header'; field: string; secret: boolean }
+export type Extraction = { name: string; source: 'json' | 'regex' | 'header'; field: string; secret: boolean; visible?: boolean; group?: number }
+export type ScopeType = 'global' | 'project' | 'module' | 'api'
+export type Scope = { scope_type: ScopeType; scope_id: number | null }
+export type VariableChoice = {
+  name: string; scope: ScopeType | 'extract' | 'temp' | 'csv' | 'environment'
+  label: string; example: string; overrides?: string | null
+}
+export type VariableRule = {
+  kind: 'mobile_cn' | 'mobile_tw' | 'name_zh' | 'email' | 'integer' | 'uuid' | 'timestamp'
+  minimum?: number; maximum?: number
+}
+export type PoolVariable = Scope & {
+  id: number | null; name: string; category: string; source_type: 'fixed' | 'random' | 'ai' | 'python'
+  value: JsonScalar; rule: VariableRule | null; script: string; secret: boolean; description: string; overrides?: string | null
+}
+export type Pool = { categories: string[]; items: PoolVariable[]; effective: PoolVariable[] }
+export type PoolHeader = {
+  id: number
+  scope_type: Exclude<ScopeType, 'api'>
+  scope_id: number | null
+  name: string
+  value: string
+  enabled: boolean
+  description: string
+  overrides?: string | null
+}
+export type HeaderPool = { items: PoolHeader[]; effective: PoolHeader[] }
+export type TreeLocation = { project_id: number | null; module_id: number | null; flow_id?: number | null }
+export type TreeNode = { kind: 'case' | 'flow'; id: number; source_flow_id?: number; source_step_index?: number }
+export type TreeAnchor = { kind: 'case' | 'flow'; id: number; side: 'before' | 'after'; step_index?: number }
+export type TreeChange = TreeNode & { destination: TreeLocation; anchor?: TreeAnchor }
+export type TreeResult = { requires_confirmation: boolean; missing_variables: string[]; dataset_needs_selection: boolean; node?: ApiCase | Scenario }
+export type DatasetReadMode = 'sequential' | 'stop' | 'cycle' | 'random'
+export type LiveExtraction = {
+  name: string; value: JsonScalar; case_id: number | null; scenario_id: number | null
+  collection_id: number | null; folder_id: number | null; origin: string | null; target_id?: string | null
+  step: number; source: string; field: string; secret: boolean
+}
 
 export interface RunResult {
   status: Outcome
@@ -32,7 +69,9 @@ export interface RunResult {
   response_bytes?: number | null
   actual_request?: { method: string; url: string; headers: Pair[]; body: string } | null
   extracted?: Record<string, JsonValue>
-  variables_used?: { name: string; source: string; secret: boolean }[]
+  variables_used?: { name: string; source: string; secret: boolean; value?: JsonScalar }[]
+  skipped?: boolean
+  wait_ms?: number
 }
 
 export interface WorkspaceRequest {
@@ -42,6 +81,7 @@ export interface WorkspaceRequest {
   path: string
   query: Pair[]
   headers: Pair[]
+  disabled_inherited_headers?: string[]
   cookies?: Pair[]
   auth?: Auth
   body_mode?: BodyMode
@@ -49,7 +89,8 @@ export interface WorkspaceRequest {
   form_body?: Pair[]
   files?: { name: string; filename: string; content_base64: string }[]
   raw_body?: string
-  raw_content_type?: 'text/plain' | 'application/xml' | 'application/octet-stream'
+  raw_content_type?: 'text/plain' | 'application/xml' | 'application/octet-stream' | 'application/json'
+  pre_script?: string
   timeout_ms?: number
   assertions: Assertion[]
   extract?: Extraction[]
@@ -62,6 +103,8 @@ export interface ApiCase {
   analysis?: InterfaceEvidence | null
   collection_id: number | null
   folder_id: number | null
+  flow_id?: number | null
+  sort_order?: number
   last_run_at: string | null
   last_status: Outcome | null
 }
@@ -71,21 +114,45 @@ export interface ScenarioStep {
   extract?: Record<string, string>
   extract_headers?: Record<string, string>
   extraction_rules?: Extraction[]
+  enabled?: boolean
+  wait_ms?: number
 }
 
-export type Scenario = { id: number; name: string; steps: ScenarioStep[]; failure_policy: 'stop' | 'continue' }
-export type RunStep = { case_id: number | null; name: string; result: RunResult }
+export type Scenario = {
+  id: number; name: string; steps: ScenarioStep[]; failure_policy: 'stop' | 'continue'
+  collection_id?: number | null; folder_id?: number | null; sort_order?: number
+  repeat?: number; dataset_id?: number | null; read_mode?: DatasetReadMode | null
+}
+export type RunStep = {
+  case_id: number | null; name: string; result: RunResult
+  step_number?: number | null; wait_ms?: number; skipped?: boolean
+}
 export type RunRecord = {
   id: number; case_id: number | null; scenario_id: number | null; name: string
   created_at: string; status: Outcome; steps: RunStep[]; environment_name?: string | null
+  live_extractions?: LiveExtraction[]
 }
 export type Workspace = { cases: ApiCase[]; scenarios: Scenario[]; runs: RunRecord[] }
 export type Target = { id: string; name: string; origin: string; routes: { method: Method; path: string }[] }
-export type Collection = { id: number; name: string }
-export type Folder = { id: number; name: string; collection_id: number }
+export type Collection = { id: number; name: string; variable_count?: number }
+export type ProjectDatabaseTarget = { host: string; port: number; database_name: string; username: string }
+export type ProjectDatabaseInput = ProjectDatabaseTarget & { name: string; description: string; password?: string }
+export type ProjectDatabase = Omit<ProjectDatabaseInput, 'password'> & {
+  id: number; collection_id: number; db_type: 'mysql'; has_password: boolean; created_at: string; updated_at: string
+}
+export type ProjectDatabaseTable = {
+  name: string; columns: { name: string; type: string; nullable: boolean; key: string }[]
+}
+export type ProjectSqlResult = {
+  columns: string[]; rows: JsonScalar[][]; row_count: number; truncated: boolean; affected_rows: number | null; duration_ms: number
+}
+export type Folder = { id: number; name: string; collection_id: number; variable_count?: number }
 export type SavedVariable = { name: string; secret: boolean; value: JsonScalar; configured: boolean }
 export type Environment = { id: number; name: string; target_id: string; authorized: boolean; variables: SavedVariable[] }
-export type Dataset = { id: number; name: string; row_count: number; columns: string[] }
+export type Dataset = {
+  id: number; name: string; row_count: number; columns: string[]; scope_type?: Exclude<ScopeType, 'api'>
+  scope_id?: number | null; category?: string; delimiter?: string; has_header?: boolean; read_mode?: DatasetReadMode
+}
 export type DataRow = Record<string, JsonScalar>
 export type Library = {
   targets: Target[]; environments: Environment[]; variables: SavedVariable[]
@@ -100,9 +167,16 @@ export type Job = {
   counts: Partial<Record<Outcome, number>>; created_at: string; started_at: string | null
   finished_at: string | null; message: string | null
 }
-export type JobStep = RunStep & { row_number: number; step_number: number; created_at: string }
+export type JobStep = RunStep & { row_number: number; step_number: number; created_at: string; live_extractions?: LiveExtraction[] }
 export type JobReport = { job: Job; steps: JobStep[] }
-export type BugDraft = { id: number; title: string; source: string; created_at: string; result: RunResult }
+export type BugDraft = {
+  id: number; title: string; source: string; created_at: string; result: RunResult
+  severity?: 'fatal' | 'major' | 'normal' | null; assignee?: string
+}
+export type BugSource = {
+  kind: 'run' | 'job'; source_id: number; step_number: number; row_number?: number
+  name: string; result: RunResult
+}
 export type FieldDescription = {
   name: string; location: 'path' | 'query' | 'header' | 'body' | 'form'; kind: string; required: boolean | null
   minimum?: number; maximum?: number; min_length?: number; max_length?: number; enum_count?: number
@@ -186,6 +260,11 @@ export function apiRead<T>(path: string) {
   return request<T>('/api-tests' + path)
 }
 
+export function projectDatabasePath(projectId: number, databaseId?: number) {
+  const base = '/projects/' + projectId + '/databases'
+  return databaseId === undefined ? base : base + '/' + databaseId
+}
+
 export function apiWrite<T>(path: string, method: 'POST' | 'PUT' | 'DELETE', input?: unknown, timeout = 15_000) {
   const csrf = account.value?.csrf_token
   if (!csrf) throw new ApiError(401, '登录已失效，请重新登录。')
@@ -193,6 +272,39 @@ export function apiWrite<T>(path: string, method: 'POST' | 'PUT' | 'DELETE', inp
     method, headers: { 'X-CSRF-Token': csrf }, signal: AbortSignal.timeout(timeout),
     body: input === undefined ? undefined : JSON.stringify(input),
   })
+}
+
+export const scopeLabels: Record<ScopeType, string> = { global: '全局', project: '项目', module: '模块', api: '接口私有' }
+export const datasetModes: Record<DatasetReadMode, string> = { sequential: '顺序读取全部行', stop: '按轮数读取，读完停止', cycle: '循环复用', random: '随机抽取' }
+
+export function datasetsFor(datasets: Dataset[], project: number | null, module: number | null) {
+  return datasets.filter(item => !item.scope_type || item.scope_type === 'global' ||
+    (item.scope_type === 'project' && item.scope_id === project) ||
+    (item.scope_type === 'module' && item.scope_id === module))
+}
+
+export function readPool(scope: Scope, inherited = true) {
+  const query = new URLSearchParams({ scope_type: scope.scope_type, inherited: String(inherited) })
+  if (scope.scope_id !== null) query.set('scope_id', String(scope.scope_id))
+  return apiRead<Pool>('/pools?' + query)
+}
+
+export function readHeaderPool(scope: Scope, inherited = true) {
+  const query = new URLSearchParams({ scope_type: scope.scope_type, inherited: String(inherited) })
+  if (scope.scope_id !== null) query.set('scope_id', String(scope.scope_id))
+  return apiRead<HeaderPool>('/pools/headers?' + query)
+}
+
+export async function changeTreeNode(action: 'move' | 'copy', change: TreeChange, confirm: (message: string) => Promise<boolean>) {
+  const path = '/tree/' + action
+  const reply = await apiWrite<TreeResult>(path, 'POST', change)
+  if (!reply.requires_confirmation) return reply
+  const lines = [
+    reply.missing_variables.length ? '目标位置缺少变量 ' + reply.missing_variables.join('、') + '。' : '',
+    reply.dataset_needs_selection ? '当前 CSV 数据集不适用于目标位置，移动后请重新选择。' : '',
+  ].filter(Boolean)
+  return await confirm(lines.join('\n') + '\n继续操作？')
+    ? apiWrite<TreeResult>(path, 'POST', { ...change, confirm_missing: true }) : undefined
 }
 
 export function fieldPath(value: string) {
@@ -210,6 +322,29 @@ export function parseScalarInput(text: string): JsonScalar {
   if (decoded === null || typeof decoded === 'boolean' || typeof decoded === 'string' ||
     (typeof decoded === 'number' && Number.isFinite(decoded))) return decoded
   throw new Error('变量和数据单元格支持文本、数字、布尔值和 null。')
+}
+
+export function formatResponseBody(body: string, truncated = false) {
+  if (truncated || !body) return { text: body, json: false }
+  try { return { text: JSON.stringify(JSON.parse(body), null, 2), json: true } }
+  catch { return { text: body, json: false } }
+}
+
+export function highlightResponseBody(body: string, json: boolean) {
+  if (!json) return [{ text: body, kind: '' }]
+  const parts = []
+  let offset = 0
+  for (const match of body.matchAll(/"(?:\\.|[^"\\])*"(?:\s*:)?|\b(?:true|false|null)\b|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g)) {
+    const index = match.index
+    if (index > offset) parts.push({ text: body.slice(offset, index), kind: '' })
+    const token = match[0]
+    const kind = token.startsWith('"') ? (token.endsWith(':') ? 'jk' : 'js')
+      : token === 'null' ? 'jl' : token === 'true' || token === 'false' ? 'jb' : 'jn'
+    parts.push({ text: token, kind })
+    offset = index + token.length
+  }
+  if (offset < body.length) parts.push({ text: body.slice(offset), kind: '' })
+  return parts
 }
 
 export function timeLabel(value: string | null) {

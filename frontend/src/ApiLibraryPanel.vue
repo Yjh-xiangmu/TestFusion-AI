@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useApiConfirmation } from './apiConfirmation'
 import { onMounted, ref } from 'vue'
 import { describeError, ApiError } from './shared/session'
 import StatusMessage from './shared/StatusMessage.vue'
@@ -8,6 +9,7 @@ type VariableRow = { name: string; originalName: string; value: string; secret: 
 type DataSheet = { id: number; name: string; rows: DataRow[] }
 const props = defineProps<{ mode: 'environments' | 'datasets'; library: Library }>()
 const emit = defineEmits<{ refresh: [] }>()
+const confirm = useApiConfirmation()
 const environmentId = ref<number | null>(null)
 const environmentMode = ref<'workbench' | 'environment'>('workbench')
 const environmentName = ref('')
@@ -94,7 +96,7 @@ async function saveVariables() {
 
 async function deleteEnvironment() {
   const id = environmentId.value
-  if (id === null || !window.confirm('删除「' + environmentName.value + '」及其环境变量？')) return
+  if (id === null || !await confirm('删除「' + environmentName.value + '」及其环境变量？')) return
   await operation(async () => {
     await apiWrite('/environments/' + id, 'DELETE')
     chooseScope()
@@ -143,7 +145,7 @@ async function readDataFile(event: Event) {
 }
 
 async function parseDataset() {
-  if (rows.value.length && !window.confirm('用解析结果替换当前编辑中的表格？')) return
+  if (rows.value.length && !await confirm('用解析结果替换当前编辑中的表格？')) return
   await operation(async () => {
     const payload = await apiWrite<{ rows: DataRow[] }>('/datasets/parse', 'POST', { format: format.value, text: input.value })
     showRows(payload.rows)
@@ -191,7 +193,7 @@ async function saveDataset() {
 
 async function deleteDataset() {
   const id = datasetId.value
-  if (!id || !window.confirm('删除「' + datasetName.value + '」？已提交的批量任务仍保留其数据快照。')) return
+  if (!id || !await confirm('删除「' + datasetName.value + '」？已提交的批量任务仍保留其数据快照。')) return
   await operation(async () => {
     await apiWrite('/datasets/' + id, 'DELETE')
     chooseNewDataset()

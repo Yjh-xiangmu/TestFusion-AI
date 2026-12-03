@@ -18,7 +18,7 @@ export const navigation: NavigationGroup[] = [
     { path: '/defects', title: 'Bug 管理', icon: Bug, phase: 5, description: '跟踪缺陷、处理状态和回归结果。' },
   ] },
   { title: '自动化测试', items: [
-    { path: '/api-tests', title: '接口测试', icon: Network, phase: 8, description: '维护接口集合、请求变量与响应断言。' },
+    { path: '/api-tests', title: '接口测试', icon: Network, phase: 8, description: '按项目和模块调试接口、编排业务流程并查看执行结果。' },
     { path: '/performance', title: '性能测试', icon: Gauge, phase: 9, description: '在授权目标上执行性能测试并核查指标。' },
     { path: '/web-ui', title: 'Web UI 测试', icon: Monitor, phase: 10, description: '维护页面元素和步骤，查看自动化测试证据。' },
     { path: '/mobile', title: 'APP 测试', icon: Smartphone, phase: 11, description: '管理 Android 测试设备、应用包和执行记录。' },

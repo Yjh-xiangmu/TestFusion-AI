@@ -78,3 +78,18 @@
 | `api_bug_drafts` | 账号、脱敏执行证据、来源标识，账号与来源唯一 |
 
 删除集合或目录时保留用例。工作区执行快照保留历史请求与响应证据。迁移对分步执行的 MySQL DDL 检查对象是否存在，旧用例、场景、运行记录和模型配置继续使用。
+
+### `0005_api_regression_templates` 与 `0006_api_workbench_scopes`
+
+回归模板保存任务来源、数据集、环境和失败策略。项目和模块沿用 `api_collections`、`api_folders` 的原有 ID。流程增加项目、模块、排序、循环和数据集字段，历史流程尝试继承首个接口的位置。请求增加流程归属和同级排序，历史流程步骤引用持续有效。
+
+| 表 | 新增或扩展 |
+| --- | --- |
+| `api_pool_variables`、`api_pool_categories` | 以用户、作用域及对象 ID 隔离。同一作用域名称唯一，固定值按环境密钥加密 |
+| `api_datasets` | 作用域、分类、CSV 分隔符、表头与读取方式 |
+| `api_batch_results` | 脱敏证据及加密的短时调试值，明文视图有效期 30 分钟 |
+| `api_bug_drafts` | 沿用证据 JSON 保存可选的草稿严重程度和建议处理人 |
+
+## 项目业务数据库连接
+
+`0008_api_project_databases` 在平台库创建 `api_project_databases`。每行记录 MySQL 主机、端口、数据库名、账号、加密密码、连接名称、备注及创建和更新时间。主键和归属字段使用 BIGINT。`owner_id` 和 `collection_id` 分别关联用户和接口项目并级联删除。连接名称在 `(owner_id, collection_id, name)` 范围内唯一。业务表和查询结果由各自连接实时读取。

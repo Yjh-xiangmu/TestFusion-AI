@@ -10,7 +10,7 @@ from sqlalchemy import URL
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-SCHEMA_REVISION = "0004_api_workbench"
+SCHEMA_REVISION = "0008_api_project_databases"
 DEFAULT_ORIGINS = "http://127.0.0.1:5173,http://127.0.0.1:5174"
 DEMO_RESPONSE_HEADER = "X-TestFusion-Demo"
 DEMO_RESPONSE_MARKER = "local-items-v1"
@@ -55,6 +55,7 @@ class Settings:
     api_test_public_read_enabled: bool = False
     api_test_targets_enabled: bool = False
     api_test_targets_json: str = field(default="[]", repr=False)
+    api_project_database_targets: str = ""
 
     @property
     def api_test_demo_available(self) -> bool:
@@ -118,7 +119,8 @@ def get_settings() -> Settings:
         api_test_demo_token=values.get("API_TEST_DEMO_TOKEN") or "",
         api_test_local_send_enabled=as_bool(values.get("API_TEST_LOCAL_SEND_ENABLED") or dev_default, "API_TEST_LOCAL_SEND_ENABLED"),
         api_test_allow_private_direct=as_bool(values.get("API_TEST_ALLOW_PRIVATE_DIRECT") or dev_default, "API_TEST_ALLOW_PRIVATE_DIRECT"),
-        api_test_public_read_enabled=as_bool(values.get("API_TEST_PUBLIC_READ_ENABLED") or "false", "API_TEST_PUBLIC_READ_ENABLED"),
+        api_test_public_read_enabled=as_bool(values.get("API_TEST_PUBLIC_read_enabled") or values.get("API_TEST_PUBLIC_READ_ENABLED") or "false", "API_TEST_PUBLIC_READ_ENABLED"),
         api_test_targets_enabled=as_bool(values.get("API_TEST_TARGETS_ENABLED") or "false", "API_TEST_TARGETS_ENABLED"),
         api_test_targets_json=values.get("API_TEST_TARGETS_JSON") or "[]",
+        api_project_database_targets=values.get("API_PROJECT_DATABASE_TARGETS") or "",
     )

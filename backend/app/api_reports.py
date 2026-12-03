@@ -25,6 +25,8 @@ class BugDraftInput(InputSchema):
     step_number: int = Field(strict=True, ge=1, le=100)
     row_number: int | None = Field(default=None, strict=True, ge=1, le=100)
     title: str | None = Field(default=None, max_length=120)
+    severity: Literal['fatal', 'major', 'normal'] | None = None
+    assignee: str = Field(default='', max_length=80)
 
     @model_validator(mode='after')
     def validate_scope(self):
@@ -45,9 +47,12 @@ class ExportInput(InputSchema):
 
 
 def draft_view(row: ApiBugDraft) -> dict:
+    evidence = dict(row.evidence)
+    metadata = evidence.pop('draft_metadata', {})
     return {
         'id': row.id, 'title': row.title, 'source': row.source, 'status': 'draft',
-        'created_at': row.created_at.replace(tzinfo=timezone.utc), 'result': row.evidence,
+        'created_at': row.created_at.replace(tzinfo=timezone.utc), 'result': evidence,
+        'severity': metadata.get('severity'), 'assignee': metadata.get('assignee', ''),
     }
 
 
@@ -82,7 +87,9 @@ def add_bug_draft(details: BugDraftInput, db: Db, session: WorkspaceChange):
     row = db.scalar(select(ApiBugDraft).where(ApiBugDraft.owner_id == owner_id, ApiBugDraft.source == source))
     if row is None:
         title = (details.title or '').strip() or f'接口执行失败 · {name}'
-        row = ApiBugDraft(owner_id=owner_id, source=source, title=title[:120], evidence=evidence.model_dump(mode='json'))
+        payload = evidence.model_dump(mode='json')
+        payload['draft_metadata'] = {'severity': details.severity, 'assignee': details.assignee.strip()}
+        row = ApiBugDraft(owner_id=owner_id, source=source, title=title[:120], evidence=payload)
         db.add(row)
         db.commit()
     return draft_view(row)
@@ -106,7 +113,7 @@ def export_pytest(details: ExportInput, db: Db, session: WorkspaceChange):
             ApiWorkspaceCase.owner_id == owner_id, ApiWorkspaceCase.collection_id == details.collection_id,
         ).order_by(ApiWorkspaceCase.id)))
     if not rows:
-        raise ApiError(422, 'API_TEST_EXPORT_EMPTY', '选中的集合没有用例。')
+        raise ApiError(422, 'API_TEST_EXPORT_EMPTY', '选中的项目没有接口。')
     selections = [(row.id, row.name) for row in rows]
     source = f"""# -*- coding: utf-8 -*-
 # Install requests and pytest in an isolated Python environment.

@@ -57,6 +57,7 @@ def validate_json_size(value: JsonValue) -> None:
 class QueryInput(InputSchema):
     name: str = Field(pattern=r"^[A-Za-z_][A-Za-z0-9_.-]{0,63}$")
     value: str = Field(max_length=256)
+    enabled: bool = Field(default=True, strict=True)
 
     @field_validator("value")
     @classmethod
@@ -161,6 +162,7 @@ class VariableUse(BaseModel):
     name: str
     source: str
     secret: bool
+    value: JsonValue = None
 
 
 class TestRunResult(BaseModel):
@@ -177,6 +179,8 @@ class TestRunResult(BaseModel):
     actual_request: RequestEvidence | None = None
     extracted: dict[str, JsonValue] = Field(default_factory=dict)
     variables_used: list[VariableUse] = Field(default_factory=list)
+    skipped: bool = False
+    wait_ms: int = 0
 
 
 def get_json_field(document: JsonValue, field: str):
@@ -279,7 +283,7 @@ def run_demo_request(details: TestRunInput, actor_id: int, token: str) -> TestRu
         with httpx.Client(trust_env=False, follow_redirects=False, timeout=TIMEOUT_SECONDS) as client:
             with client.stream(
                 details.method, f"{DEMO_URL}{details.path}", headers=headers,
-                params=[(value.name, value.value) for value in details.query], **arguments,
+                params=[(value.name, value.value) for value in details.query if value.enabled], **arguments,
             ) as response:
                 if response.headers.get(DEMO_RESPONSE_HEADER) != DEMO_RESPONSE_MARKER:
                     raise DemoProtocolError

@@ -1,7 +1,7 @@
 from datetime import timedelta
 import logging
 from threading import Event
-from time import monotonic
+from time import monotonic, sleep
 from uuid import uuid4
 
 from pydantic import ValidationError
@@ -10,11 +10,16 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from .api import ApiError
-from .api_execution import execute_request
+from .api_execution import ExecutionScope, execute_request
+from .api_headers import header_snapshot
 from .api_lab_models import ApiBatchJob, ApiBatchResult
-from .api_lab_store import environment_context, with_public_overrides
+from .api_lab_store import ScopedValue, environment_context, with_public_overrides
+from .api_live_values import store_live_values
+from .api_scope import pool_snapshot
 from .api_testing import TestRunResult
-from .api_workspace import OUTCOME_RANK, PlannedStep, update_case_outcome
+from .api_workspace import OUTCOME_RANK, PlannedStep, update_case_outcome, visible_extractions
+from .api_workspace_schemas import DRAFT_TARGET
+from .config import get_settings
 from .db import get_engine, utc_now
 from .models import User
 
@@ -74,7 +79,11 @@ def finish_job(job: ApiBatchJob, status: str, message: str | None = None) -> Non
             db.commit()
 
 
-def record_step(job: ApiBatchJob, row_number: int, step_number: int, step: PlannedStep, result: TestRunResult) -> bool:
+def record_step(
+    job: ApiBatchJob, row_number: int, step_number: int, step: PlannedStep, result: TestRunResult,
+    extracted: dict[str, ScopedValue],
+) -> bool:
+    live = visible_extractions(step, extracted, step_number, step.scenario_id)
     with Session(get_engine()) as db:
         if active_job(db, job, lock=True) is None:
             return False
@@ -82,6 +91,7 @@ def record_step(job: ApiBatchJob, row_number: int, step_number: int, step: Plann
         db.add(ApiBatchResult(
             job_id=job.id, row_number=row_number, step_number=step_number, case_id=step.case_id,
             name=step.name, status=result.status, created_at=now, evidence=result.model_dump(mode='json'),
+            live_values=store_live_values(job.owner_id, live),
         ))
         update_case_outcome(db, job.owner_id, step.case_id, result, now)
         db.commit()
@@ -91,23 +101,49 @@ def record_step(job: ApiBatchJob, row_number: int, step_number: int, step: Plann
 def run_job(job: ApiBatchJob) -> None:
     deadline = monotonic() + job.remaining_timeout_seconds
     steps = [PlannedStep.model_validate(step) for step in job.plan]
+    allow_local = get_settings().api_test_local_send_enabled
     with Session(get_engine()) as db:
         environment = environment_context(db, job.owner_id, job.environment_id)
+        active_locations = [step.location for step in steps if step.enabled]
+        pools = pool_snapshot(db, job.owner_id, active_locations)
+        headers_map = header_snapshot(db, job.owner_id, active_locations)
     outcome = 'completed'
     for row_number, data_row in enumerate(job.data_rows, start=1):
-        variables = with_public_overrides(environment.variables, data_row, '数据集')
+        merged = with_public_overrides(environment.variables, data_row, 'CSV 数据行')
+        overrides = {name: merged[name] for name in data_row}
+        upstream: dict[str, ScopedValue] = {}
         for step_number, step in enumerate(steps, start=1):
             stop = stop_reason(job, deadline)
             if stop:
                 finish_job(job, *stop)
                 return
-            result, extracted = execute_request(
-                step.request, job.owner_id, environment, variables, extractions=tuple(step.extract),
-                remaining_seconds=deadline - monotonic(),
-            )
-            if not record_step(job, row_number, step_number, step, result):
+            if step.enabled:
+                waited = 0
+                if step.wait_ms:
+                    begin = monotonic()
+                    sleep(min(max(0, deadline - begin), step.wait_ms / 1000))
+                    waited = round((monotonic() - begin) * 1000)
+                    stop = stop_reason(job, deadline)
+                    if stop:
+                        finish_job(job, *stop)
+                        return
+                use_local = (
+                    environment.target_id is None and step.request.target_id == DRAFT_TARGET
+                    and bool(step.request.origin) and allow_local
+                )
+                result, extracted = execute_request(
+                    step.request, job.owner_id, environment, environment.variables, extractions=tuple(step.extract),
+                    remaining_seconds=deadline - monotonic(), local_send=use_local,
+                    scope=ExecutionScope(
+                        pools, step.location, upstream, overrides, step.scenario_id is not None, headers=headers_map,
+                    ),
+                )
+                result.wait_ms = waited
+            else:
+                result, extracted = TestRunResult(status='completed', duration_ms=0, skipped=True), {}
+            if not record_step(job, row_number, step_number, step, result, extracted):
                 return
-            variables.update(extracted)
+            upstream.update(extracted)
             if OUTCOME_RANK[result.status] > OUTCOME_RANK[outcome]:
                 outcome = result.status
             if monotonic() >= deadline:

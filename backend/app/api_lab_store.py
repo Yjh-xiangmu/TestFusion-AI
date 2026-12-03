@@ -10,7 +10,7 @@ from sqlalchemy.exc import IntegrityError
 
 from .api import ApiError, Db
 from .api_lab_models import ApiCollection, ApiEnvironment, ApiFolder, ApiWorkspaceVariables
-from .api_targets import ExecutionTarget, TargetPolicyError, allowed_targets, resolve_local_send
+from .api_targets import ExecutionTarget, TargetPolicyError, allowed_targets
 from .api_workspace_schemas import DRAFT_TARGET, JsonScalar, VariableName, WorkspaceRequest, is_secret_key
 from .config import get_settings
 from .models import User
@@ -32,6 +32,8 @@ class ScopedValue:
     secret: bool = False
     source: str = '工作区'
     target_id: str | None = None
+    visible: bool = False
+    origin: str | None = None
 
 
 @dataclass(frozen=True)
@@ -75,7 +77,7 @@ def owned_folder(db: Db, owner_id: int, folder_id: int) -> ApiFolder:
         ApiFolder.id == folder_id, ApiCollection.owner_id == owner_id,
     ))
     if folder is None:
-        raise ApiError(404, 'API_TEST_WORKSPACE_NOT_FOUND', '目录不存在。')
+        raise ApiError(404, 'API_TEST_WORKSPACE_NOT_FOUND', '模块不存在。')
     return folder
 
 
@@ -107,11 +109,6 @@ def target_for_request(
             return matches[0]
         if matches:
             raise ApiError(422, 'API_TEST_TARGET_AMBIGUOUS', '该 URL 对应多个授权目标，请选择一个用例默认目标。')
-        if get_settings().api_test_local_send_enabled:
-            try:
-                return resolve_local_send(request.origin, 5.0)
-            except TargetPolicyError as exc:
-                raise ApiError(403, 'API_TEST_TARGET_UNAVAILABLE', str(exc)) from None
     raise ApiError(403, 'API_TEST_TARGET_UNAVAILABLE', '当前接口地址无可用的授权目标。')
 
 
@@ -160,14 +157,15 @@ def visible_variables(items: list[Variable]) -> list[dict]:
 
 def environment_context(db: Db, owner_id: int, environment_id: int | None) -> EnvironmentContext:
     shared = db.get(ApiWorkspaceVariables, owner_id)
-    values = {item.name: ScopedValue(item.value, item.secret) for item in read_variables(shared.variables if shared else None, owner_id)}
+    global_values = {item.name: ScopedValue(item.value, item.secret, '全局变量池')
+                     for item in read_variables(shared.variables if shared else None, owner_id)}
     if environment_id is None:
-        return EnvironmentContext(None, None, values)
+        return EnvironmentContext(None, None, global_values)
     env = owned_record(db, ApiEnvironment, owner_id, environment_id)
     target_for_user(owner_id, env.target_id)
-    values.update({item.name: ScopedValue(item.value, item.secret, '测试环境', env.target_id)
-                   for item in read_variables(env.variables, owner_id)})
-    return EnvironmentContext(env.target_id, env.name, values)
+    values = {item.name: ScopedValue(item.value, item.secret, '测试环境', env.target_id)
+              for item in read_variables(env.variables, owner_id)}
+    return EnvironmentContext(env.target_id, env.name, {**values, **global_values})
 
 
 def with_public_overrides(base: dict[str, ScopedValue], overrides: dict[str, JsonScalar], source: str) -> dict[str, ScopedValue]:

@@ -76,16 +76,16 @@
 
 | 路径 | 当前契约 |
 | --- | --- |
-| `GET /workspace`、`GET /library` | 个人用例、场景、最新记录。目标、集合、目录、环境、脱敏变量和数据集摘要由 `library` 返回 |
+| `GET /workspace`、`GET /library` | 个人接口、业务流程和最新记录。目标、项目、模块、变量数量、环境和数据集摘要由 `library` 返回 |
 | `POST /collections`、`/folders`、`/environments`、`/datasets` | 新建对应资源。带 ID 支持 `PUT`、`DELETE`，数据集还可 `GET` 行数据 |
 | `PUT /variables` | 保存工作区变量。环境变量随环境维护。已存敏感变量在保持原名时省略 `value` 即保留 |
 | `POST /datasets/parse` | 解析 CSV 或 JSON 数组，返回预览行，格式错误返回 422 |
 | `POST /import` | 提交 `format`、`text`，预览浏览器请求、cURL、Swagger/OpenAPI JSON 或 Postman 集合。`headers` 和 `body` 分别解析请求头片段和 JSON 请求体片段。导入阶段只解析文本 |
 | `POST /ai-drafts` | 提交 `model_config_id`、`request`、`evidence`、`share_metadata: true` 及可选 `objective`。返回 `summary`、`notes`、`drafts`，草稿包含字段变更及鉴权处理标记 |
-| `POST /cases`、`/cases/adopt`、`/scenarios` | 保存请求或最多 30 步的链路。`adopt` 接收最多 24 个已审核用例，按集合、目录、名称和请求去重。带 ID 的用例与链路支持 `PUT`、`DELETE` |
+| `POST /cases`、`/cases/adopt`、`/scenarios` | 保存请求或最多 30 步的业务流程。`adopt` 接收最多 24 个已审核用例，按项目、模块、流程、名称和请求去重 |
 | `POST /debug`、`/cases/{id}/run`、`/scenarios/{id}/run` | 执行当前请求或已保存配置。可提交 `environment_id`、`timeout_ms` 及非敏感 `variables`。`/debug` 也支持 `public_read: true` 以发送单次匿名公开 HTTP/HTTPS 请求。返回 `RunRecord` |
 | `GET /runs?before={id}` | 按 ID 倒序分页，每页最多 30 条 |
-| `GET/POST /jobs`、`GET /jobs/{id}` | 创建返回 202。选择集合、用例列表或场景之一，可配数据集、环境、总时限和失败策略。详情按 `offset` 分页返回步骤 |
+| `GET/POST /jobs`、`GET /jobs/{id}` | 创建返回 202。可选项目、接口列表或业务流程，可配置数据集、环境、总时限和失败策略。详情按 `offset` 分页 |
 | `POST /jobs/{id}/cancel`、`GET /jobs/{id}/report` | 取消剩余步骤。完整 JSON 报告包含真实结果和行号 |
 | `GET/POST /bug-drafts`、`DELETE /bug-drafts/{id}` | 从已收到 HTTP 响应的失败步骤保存草稿证据。批量结果需同时提供行号与步骤号 |
 | `POST /exports/pytest` | 选择 `case_id` 或 `collection_id`，获得调用本机平台执行器的 Python 脚本 |
@@ -96,6 +96,38 @@
 
 完整 URL 在请求结构中拆为可选的 `origin`、`path` 和 `query`。`origin` 包含 HTTP(S) 协议、域名或 IPv4 与可选端口。授权执行时，`origin` 须与目标地址相符。开启 `public_read` 的单次调试按地址的原协议发送 GET 或 HEAD，请求使用默认端口和公网 IPv4，不引用环境凭证与变量。
 
+### 项目树、变量池与流程
+
+| 接口 | 契约 |
+| --- | --- |
+| `POST /tree/move`、`POST /tree/copy` | 接收 `kind`、`id`、`destination`，可带原流程步骤与排序落点。跨作用域缺变量或需要重选数据集时先返回提示，用户确认后以 `confirm_missing` 重试 |
+| `POST /tree/flow-import` | 接收流程及接口 ID，复制接口配置到目标流程，返回更新后的有序步骤 |
+| `GET /pools` | 用 `scope_type`、`scope_id` 读取分类、本层变量及生效变量。可用 `inherited=false` 只读取本层 |
+| `POST /pools`、`PUT/DELETE /pools/{id}`、`POST /pools/categories` | 管理固定值、随机规则、受限 Python、AI 规则与分类 |
+| `POST /pools/preview`、`POST /ai-var-rules` | 预览定义或生成最多三组 AI 规则样例，确认采纳后用变量池接口保存 |
+| `POST /ai-test-points`、`POST /ai-test-cases` | 先从文档或需求拆解测试点，再按用户选择改写基准请求。草稿返回真实字段变更，采纳走 `/cases/adopt` |
+| `GET /jobs/{id}?live=true`、`POST /jobs/{id}/rows/{row}/rerun` | 查询本人短时有效的明文提取值，或按原任务计划重跑指定轮次 |
+
+项目和模块沿用接口里的 `collection_id`、`folder_id`。业务流程使用 `scenario_id`，流程内接口额外记录 `flow_id`。流程步骤接受 `enabled` 和 `wait_ms`。循环接受 `repeat`、`dataset_id` 和 `read_mode`。请求支持 `pre_script`、启停的请求参数和请求头、Raw JSON 及 JSONPath、正则和响应头提取。
+
+单次调试的 `live_extractions` 和本人有时限的任务调试详情可返回用户标为明文的结果。运行历史、报告与 Bug 证据使用脱敏版本。Bug 草稿可保存严重程度与建议处理人。
+
 ## 个人 AI 模型配置
 
 `GET`、`POST /api/v1/ai/model-configs` 查询或新增配置，`PATCH`、`DELETE /api/v1/ai/model-configs/{id}` 修改或删除。`POST /api/v1/ai/model-configs/{id}/verify` 执行用户触发的官方模型目录校验。新增提交 `name`、`provider`、`model_id`、`api_key`。已有配置可修改名称、模型 ID 和密钥。响应通过 `has_key` 显示密钥是否已配置，并记录最近验证结果。写入、执行、验证和导入要求登录、允许来源和会话 CSRF。
+
+## 项目业务数据库
+
+以下路径使用前缀 `/api/v1/api-tests/projects/{collection_id}/databases`。项目及连接均校验当前用户归属。写入、测试连接和执行 SQL 要求已允许的来源及 CSRF。
+
+| 方法与子路径 | 用途 |
+| --- | --- |
+| `GET` 根路径 | 列出当前项目的连接及 `has_password` |
+| `POST` 根路径 | 保存 `name`、`host`、`port`、`database_name`、`username`、`password`、`description` |
+| `PUT /{db_id}` | 修改连接，省略密码或留空时保留原密码 |
+| `DELETE /{db_id}` | 删除连接配置 |
+| `POST /test` | 测试表单或已存的 `db_id`，新连接表单省略库名时仅验证服务器登录，成功返回 `connected` 与 `version` |
+| `GET /{db_id}/tables` | 返回当前库可见的表名与字段概览 |
+| `POST /{db_id}/query` | 提交 `sql` 与 `read_only`，默认只读 |
+
+SQL 响应包含 `columns`、`rows`、`row_count`、`truncated`、`affected_rows`、`duration_ms`。查询结果按列顺序返回，达到 200 行或响应大小上限时标记截断。变更类成功时返回受影响行数。

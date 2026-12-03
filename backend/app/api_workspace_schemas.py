@@ -18,6 +18,7 @@ VARIABLE_NAME = r"^[A-Za-z_][A-Za-z0-9_]{0,31}$"
 WorkspaceId = Annotated[int, Field(strict=True, ge=1, le=2**53 - 1)]
 WorkspaceName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
 VariableName = Annotated[str, StringConstraints(pattern=VARIABLE_NAME)]
+DatasetReadMode = Literal['sequential', 'stop', 'cycle', 'random']
 VariableReference = Annotated[str, StringConstraints(pattern=r'^\{\{[A-Za-z_][A-Za-z0-9_]{0,31}\}\}$')]
 SecretOrVariable = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2048)]
 FieldPath = Annotated[str, StringConstraints(pattern=FIELD_PATTERN, max_length=128)]
@@ -69,6 +70,7 @@ class RequestHeader(InputSchema):
     allow_debug_values: ClassVar[bool] = False
     name: HeaderName
     value: str = Field(min_length=1, max_length=2048, pattern=r'^[!-~](?:[ -~]*[!-~])?$', repr=False)
+    enabled: bool = Field(default=True, strict=True)
 
     @model_validator(mode='after')
     def validate_header(self):
@@ -132,16 +134,26 @@ class RequestFile(InputSchema):
 
 class Extraction(InputSchema):
     name: VariableName
-    source: Literal['json', 'header']
+    source: Literal['json', 'regex', 'header']
     field: str = Field(min_length=1, max_length=128)
     secret: bool = False
+    visible: bool = True
+    group: int = Field(default=0, strict=True, ge=0, le=16)
 
     @model_validator(mode='after')
     def validate_field(self):
-        if self.source == 'json' and not re.fullmatch(FIELD_PATTERN, self.field, re.ASCII):
-            raise ValueError('invalid JSON field path')
+        if self.source == 'json':
+            self.field = re.sub(r'\[(\d+)\]', r'.\1', self.field.removeprefix('$')).lstrip('.')
+            if not re.fullmatch(FIELD_PATTERN, self.field, re.ASCII):
+                raise ValueError('invalid JSON field path')
         if self.source == 'header' and not re.fullmatch(r'[A-Za-z][A-Za-z0-9_.-]{0,63}', self.field):
             raise ValueError('invalid response header name')
+        if self.source == 'regex':
+            try:
+                if self.group > re.compile(self.field).groups:
+                    raise ValueError('invalid regular expression group')
+            except re.error:
+                raise ValueError('invalid regular expression') from None
         return self
 
 
@@ -153,6 +165,7 @@ class WorkspaceRequest(InputSchema):
     path: str = Field(min_length=1, max_length=512)
     query: list[QueryInput] = Field(default_factory=list, max_length=24)
     headers: list[RequestHeader] = Field(default_factory=list, max_length=24)
+    disabled_inherited_headers: list[HeaderName] = Field(default_factory=list, max_length=48)
     cookies: list[CookieInput] = Field(default_factory=list, max_length=6)
     auth: Annotated[NoAuth | BearerAuth | BasicAuth | ApiKeyAuth, Field(discriminator='kind')] = Field(default_factory=NoAuth)
     body_mode: Literal['none', 'json', 'form', 'multipart', 'raw'] = 'json'
@@ -160,7 +173,8 @@ class WorkspaceRequest(InputSchema):
     form_body: list[QueryInput] = Field(default_factory=list, max_length=24)
     files: list[RequestFile] = Field(default_factory=list, max_length=2)
     raw_body: str = Field(default='', max_length=12_000, repr=False)
-    raw_content_type: Literal['text/plain', 'application/xml', 'application/octet-stream'] = 'text/plain'
+    raw_content_type: Literal['text/plain', 'application/xml', 'application/octet-stream', 'application/json'] = 'text/plain'
+    pre_script: str = Field(default='', max_length=4096, repr=False)
     timeout_ms: int = Field(default=5000, strict=True, ge=250, le=30_000)
     assertions: list[AssertionInput] = Field(default_factory=list, max_length=16)
     extract: list[Extraction] = Field(default_factory=list, max_length=12)
@@ -176,9 +190,22 @@ class WorkspaceRequest(InputSchema):
         path_segments(VARIABLE.sub('variable', path))
         return path
 
+    @field_validator('disabled_inherited_headers')
+    @classmethod
+    def deduplicate_disabled_headers(cls, value: list[str]) -> list[str]:
+        seen: set[str] = set()
+        cleaned: list[str] = []
+        for item in value:
+            lower = item.lower()
+            if lower not in seen:
+                seen.add(lower)
+                cleaned.append(item)
+        return cleaned
+
     @model_validator(mode="after")
     def check_saved_request(self):
-        if len({item.name.lower() for item in self.headers}) != len(self.headers):
+        active_headers = [item.name.lower() for item in self.headers if item.enabled]
+        if len(set(active_headers)) != len(active_headers):
             raise ValueError('duplicate headers are not allowed')
         for rows in (self.cookies, self.extract):
             if len({item.name for item in rows}) != len(rows):
@@ -229,17 +256,21 @@ class CaseInput(InputSchema):
     request: WorkspaceRequest
     collection_id: WorkspaceId | None = None
     folder_id: WorkspaceId | None = None
+    flow_id: WorkspaceId | None = None
     analysis: InterfaceEvidence | None = None
 
 
 class CaseRecord(CaseInput):
     id: int
+    sort_order: int = 0
     last_status: RunStatus | None = None
     last_run_at: datetime | None = None
 
 
 class ScenarioStep(InputSchema):
     case_id: WorkspaceId
+    enabled: bool = Field(default=True, strict=True)
+    wait_ms: int = Field(default=0, strict=True, ge=0, le=10_000)
     extract: dict[VariableName, FieldPath] = Field(default_factory=dict, max_length=8)
     extract_headers: dict[VariableName, HeaderName] = Field(default_factory=dict, max_length=8)
     extraction_rules: list[Extraction] = Field(default_factory=list, max_length=16)
@@ -254,18 +285,42 @@ class ScenarioStep(InputSchema):
 
 class ScenarioInput(InputSchema):
     name: WorkspaceName
-    steps: list[ScenarioStep] = Field(min_length=1, max_length=30)
+    steps: list[ScenarioStep] = Field(default_factory=list, max_length=30)
     failure_policy: Literal['stop', 'continue'] = 'stop'
+    collection_id: WorkspaceId | None = None
+    folder_id: WorkspaceId | None = None
+    dataset_id: WorkspaceId | None = None
+    repeat: int = Field(default=1, strict=True, ge=1, le=100)
+    read_mode: DatasetReadMode | None = None
 
 
 class ScenarioRecord(ScenarioInput):
     id: int
+    sort_order: int = 0
+
+
+class LiveExtraction(BaseModel):
+    name: str
+    value: JsonScalar
+    case_id: int | None
+    scenario_id: int | None
+    collection_id: int | None
+    folder_id: int | None
+    origin: str | None
+    target_id: str | None = None
+    step: int
+    field: str
+    source: str
+    secret: bool
 
 
 class RunStep(BaseModel):
     case_id: int | None
     name: str
     result: TestRunResult
+    step_number: int | None = None
+    wait_ms: int = 0
+    skipped: bool = False
 
 
 class RunRecord(BaseModel):
@@ -277,6 +332,7 @@ class RunRecord(BaseModel):
     status: RunStatus
     steps: list[RunStep]
     environment_name: str | None = None
+    live_extractions: list[LiveExtraction] = Field(default_factory=list)
 
 
 class Workspace(BaseModel):

@@ -99,7 +99,7 @@ Invoke-WithRuntimeLock {
     $saved = @{}
     foreach ($name in $variables) {
         $saved[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
-        [Environment]::SetEnvironmentVariable($name, $null, 'Process')
+        Remove-Item -LiteralPath "Env:$name" -ErrorAction SilentlyContinue
     }
     $started = [Collections.Generic.List[string]]::new()
     $dbWasRunning = [bool](Get-OwnedProcess 'mysql')
@@ -180,7 +180,11 @@ Invoke-WithRuntimeLock {
         throw $startupError
     } finally {
         foreach ($name in $variables) {
-            [Environment]::SetEnvironmentVariable($name, $saved[$name], 'Process')
+            if ($null -eq $saved[$name]) {
+                Remove-Item -LiteralPath "Env:$name" -ErrorAction SilentlyContinue
+            } else {
+                [Environment]::SetEnvironmentVariable($name, $saved[$name], 'Process')
+            }
         }
     }
 

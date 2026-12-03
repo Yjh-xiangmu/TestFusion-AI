@@ -47,3 +47,5 @@ flowchart TD
 完整接口工作台提前开放。同一个结构化 HTTP 执行器供 API 同步调试、单用例和顺序场景，以及批量 Worker 使用。FastAPI 保存单次证据，批量任务保存计划与数据快照，独立 Worker 在 MySQL 中领取任务并逐步回写。Windows 启动脚本在迁移及 API 就绪后启动 Worker。任务详情按账号查询，页面在任务活动期间轮询。
 
 目标策略按账号授权目标、方法与路径，HTTP 连接使用固定 IPv4，HTTPS 保留域名用于证书验证。导入由本地解析器完成。个人模型只接收经用户确认的字段元数据和测试重点，返回草稿供审核保存。[HTTPX TLS 主机扩展](https://www.python-httpx.org/advanced/extensions/#sni_hostname)
+
+项目数据库配置使用平台会话核对归属并保存元数据。测试连接、表结构和 SQL 操作在释放平台会话后使用独立的 PyMySQL 短连接。凭据解析和外部执行函数可供后续数据库断言复用。

@@ -1,55 +1,88 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, shallowReactive, shallowRef, watch, type ComponentPublicInstance } from 'vue'
-import { Plus, X } from '@lucide/vue'
+import { X } from '@lucide/vue'
 import { useRouter } from 'vue-router'
 import { account, ApiError, describeError } from './shared/session'
 import StatusMessage from './shared/StatusMessage.vue'
+import ApiAiWorkbench from './ApiAiWorkbench.vue'
+import ApiBugDialog from './ApiBugDialog.vue'
 import ApiCaseLibrary from './ApiCaseLibrary.vue'
 import ApiImportPanel from './ApiImportPanel.vue'
 import ApiJobsPanel from './ApiJobsPanel.vue'
 import ApiLibraryPanel from './ApiLibraryPanel.vue'
+import ApiLoopResults from './ApiLoopResults.vue'
+import ApiProjectDatabaseDialog from './ApiProjectDatabaseDialog.vue'
+import ApiProjectSqlPanel from './ApiProjectSqlPanel.vue'
 import ApiRequestEditor from './ApiRequestEditor.vue'
 import ApiResponseView from './ApiResponseView.vue'
 import ApiScenarioEditor from './ApiScenarioEditor.vue'
+import ApiSplitPane from './ApiSplitPane.vue'
+import ApiVariableCenter from './ApiVariableCenter.vue'
 import ApiWorkspacePanel from './ApiWorkspacePanel.vue'
+import { provideApiConfirmation } from './apiConfirmation'
 import {
-  apiRead, apiWrite, downloadFile, type ApiCase, type BugDraft, type DataRow, type ImportDraft,
-  type JsonScalar, type Library, type Method, type RunRecord, type Workspace, type WorkspaceRequest,
+  apiRead, apiWrite, datasetModes, datasetsFor, downloadFile, readHeaderPool, readPool,
+  type ApiCase, type BugSource, type Collection, type DataRow, type DatasetReadMode, type ImportDraft, type Job, type JsonScalar,
+  type Library, type LiveExtraction, type Method, type PoolHeader, type PoolVariable, type RunRecord, type Scenario,
+  type Scope, type TreeLocation, type Workspace, type WorkspaceRequest,
 } from './apiWorkspace'
 import './apiWorkbench.css'
+import './apiWorkbenchPrototype.css'
 
 type SendMode = 'target' | 'local' | 'public'
 type ObservedResponse = { status_code: number | null; body: string }
 type Editor = { readRequest: () => WorkspaceRequest; readVariables: () => DataRow }
-type Chain = { appendCases: (ids: number[]) => boolean; canAppend: (count: number) => boolean }
+type Tree = { openNewProject: () => void }
 type ToastItem = { id: number; tone: 'success' | 'info' | 'warn' | 'danger'; text: string }
 type Tab = {
   key: number; title: string; caseId?: number; collectionId: number | null; folderId: number | null
-  initialRequest: WorkspaceRequest; method: Method; analysis?: ImportDraft['analysis']
-  initialNotice?: string; latestRun?: RunRecord; chainVariables?: string[]; dirty: boolean
+  flowId?: number | null; step?: { flowId: number; index: number }; initialRequest: WorkspaceRequest; method: Method
+  analysis?: ImportDraft['analysis']; initialNotice?: string; latestRun?: RunRecord; dirty: boolean
+  loopId?: number; loopTotal?: number; resultMode?: 'single' | 'loop'
 }
-type DraftLocation = { collection_id: number | null; folder_id: number | null }
 
+const globalScope: Scope = { scope_type: 'global', scope_id: null }
+const ruleLabels: Record<string, string> = {
+  mobile_cn: '大陆随机手机号',
+  mobile_tw: '台湾测试手机号',
+  name_zh: '随机中文姓名',
+  email: '随机测试邮箱',
+  integer: '范围随机整数',
+  uuid: '随机 UUID',
+  timestamp: '毫秒时间戳',
+}
 const router = useRouter()
-const view = ref<'debug' | 'scenarios' | 'datasets' | 'jobs' | 'hub'>('debug')
+const { current: confirmation, answer, confirm } = provideApiConfirmation()
+const view = ref<'workbench' | 'jobs' | 'hub' | 'sql'>('workbench')
+const databaseDialog = shallowRef<Collection>()
+const sqlProject = shallowRef<Collection>()
+const databaseRevision = ref(0)
 const hubTab = ref<'import' | 'runs' | 'bugs'>('import')
 const library = shallowRef<Library>({
   collections: [], folders: [], environments: [], datasets: [], variables: [], targets: [],
   public_read_enabled: false, local_send_enabled: false,
 })
 const workspace = shallowRef<Workspace>({ cases: [], scenarios: [], runs: [] })
+const tree = ref<Tree>()
 const tabs = shallowRef<Tab[]>([])
 const activeKey = ref<number>()
+const activeFlowId = ref<number>()
+const openFlows = ref<number[]>([])
+const flowTickets = ref<Record<number, number>>({})
 const editors = new Map<number, Editor>()
-const chain = ref<Chain>()
-const chainSummary = ref({ title: '', count: 0 })
-const sessionVars = ref<DataRow>({})
+const sessionVars = shallowRef<DataRow>({})
+const live = shallowRef<LiveExtraction[]>([])
+const poolScope = shallowRef<Scope>()
+const poolTab = ref<'fixed' | 'headers'>('fixed')
+const scopedVariables = shallowRef<PoolVariable[]>([])
+const scopedHeaders = shallowRef<PoolHeader[]>([])
+const globalCount = ref(0)
 const aiSource = shallowRef<ImportDraft>()
 const aiObserved = shallowRef<ObservedResponse | null>(null)
-const aiLocation = ref<DraftLocation>({ collection_id: null, folder_id: null })
-const aiModalOpen = ref(false)
-const envModalOpen = ref(false)
-const varsDrawerOpen = ref(false)
+const aiLocation = ref({ collection_id: null as number | null, folder_id: null as number | null })
+const aiMode = ref<'document' | 'requirement'>('document')
+const aiOpen = ref(false)
+const envOpen = ref(false)
 const historyFocus = ref<number>()
 const environmentId = ref<number | null>(null)
 const busy = ref(false)
@@ -57,32 +90,122 @@ const sending = ref<number>()
 const loading = ref(true)
 const loadError = ref('')
 const toasts = ref<ToastItem[]>([])
+const projectBatch = shallowRef<{ id: number; label: string }>()
+const attach = shallowRef<{ tab?: Tab; items: ApiCase[] }>()
+const attachFlowId = ref<number | null>(null)
+const bugSource = shallowRef<BugSource>()
+const loopTab = shallowRef<Tab>()
+const loopMode = ref<'count' | 'csv'>('count')
+const loopRounds = ref(3)
+const loopDatasetId = ref<number | null>(null)
+const loopReadMode = ref<DatasetReadMode | null>(null)
+const stacked = ref(false)
 let tabKey = 0
 let toastKey = 0
 let loadVersion = 0
+let poolVersion = 0
 
 const activeTab = computed(() => tabs.value.find(tab => tab.key === activeKey.value))
+const flowTabs = computed(() => openFlows.value.flatMap(id => {
+  const flow = workspace.value.scenarios.find(item => item.id === id)
+  return flow ? [flow] : []
+}))
+const activeFlow = computed(() => workspace.value.scenarios.find(flow => flow.id === activeFlowId.value))
 const currentEnvironment = computed(() => library.value.environments.find(item => item.id === environmentId.value))
 const environmentTarget = computed(() => library.value.targets.find(target => target.id === currentEnvironment.value?.target_id))
-const sessionVarNames = computed(() => Object.keys(sessionVars.value))
-const variableNames = computed(() => Array.from(new Set([
-  ...sessionVarNames.value,
-  ...library.value.variables.map(v => v.name),
-  ...(currentEnvironment.value?.variables.map(v => v.name) ?? []),
-])))
-const resolvedVars = computed(() => {
-  const map: Record<string, string> = {}
-  for (const v of library.value.variables) map[v.name] = v.secret ? '••••' : String(v.value ?? '')
-  for (const v of currentEnvironment.value?.variables ?? []) map[v.name] = v.secret ? '••••' : String(v.value ?? '')
-  for (const [k, v] of Object.entries(sessionVars.value)) map[k] = String(v ?? '')
-  return map
-})
 const ready = computed(() => !loading.value && !loadError.value)
+const loopDatasets = computed(() => datasetsFor(library.value.datasets, loopTab.value?.collectionId ?? null, loopTab.value?.folderId ?? null))
+const activeScope = computed(() => scopeForTab(activeTab.value))
+const activeScopeKey = computed(() => activeScope.value.scope_type + ':' + activeScope.value.scope_id)
+const activeCsvColumns = computed(() => [...new Set(datasetsFor(
+  library.value.datasets, activeTab.value?.collectionId ?? null, activeTab.value?.folderId ?? null,
+).flatMap(item => item.columns))])
+const activeChainVariables = computed(() => {
+  const tab = activeTab.value
+  if (!tab?.step) return []
+  const flow = workspace.value.scenarios.find(item => item.id === tab.step?.flowId)
+  if (!flow) return []
+  const names = new Set<string>()
+  for (const step of flow.steps.slice(0, tab.step.index)) {
+    if (step.enabled === false) continue
+    for (const name of Object.keys(step.extract ?? {})) names.add(name)
+    for (const name of Object.keys(step.extract_headers ?? {})) names.add(name)
+    for (const rule of step.extraction_rules ?? []) names.add(rule.name)
+    const api = workspace.value.cases.find(item => item.id === step.case_id)
+    for (const rule of api?.request.extract ?? []) names.add(rule.name)
+  }
+  return [...names]
+})
+const variableNames = computed(() => [...new Set([
+  ...Object.keys(sessionVars.value),
+  ...scopedVariables.value.map(item => item.name),
+  ...(currentEnvironment.value?.variables.map(item => item.name) ?? []),
+  ...activeChainVariables.value,
+  ...activeCsvColumns.value,
+])])
+const resolvedVars = computed(() => {
+  const results: Record<string, string> = Object.create(null)
+  for (const item of currentEnvironment.value?.variables ?? []) results[item.name] = item.secret ? '••••' : String(item.value ?? '')
+  for (const item of scopedVariables.value) {
+    if (item.secret) results[item.name] = '••••'
+    else if (item.source_type === 'fixed') results[item.name] = String(item.value ?? '')
+    else results[item.name] = item.description.trim() || (item.rule ? ruleLabels[item.rule.kind] : '') || '动态生成'
+  }
+  for (const [key, value] of Object.entries(sessionVars.value)) results[key] = String(value ?? '')
+  return results
+})
+
+function scopeForTab(tab?: Tab): Scope {
+  const saved = workspace.value.cases.find(item => item.id === tab?.caseId)
+  if (saved && saved.collection_id === tab?.collectionId && saved.folder_id === tab.folderId) {
+    return { scope_type: 'api', scope_id: saved.id }
+  }
+  if (tab?.folderId) return { scope_type: 'module', scope_id: tab.folderId }
+  if (tab?.collectionId) return { scope_type: 'project', scope_id: tab.collectionId }
+  return globalScope
+}
+
+function headerScopeForTab(tab?: Tab): Scope {
+  if (tab?.folderId) return { scope_type: 'module', scope_id: tab.folderId }
+  if (tab?.collectionId) return { scope_type: 'project', scope_id: tab.collectionId }
+  return globalScope
+}
+
+function openPool(scope: Scope, initialTab: 'fixed' | 'headers' = 'fixed') {
+  poolTab.value = initialTab
+  poolScope.value = scope
+}
+
+function openProjectSql(project: Collection) {
+  databaseDialog.value = undefined
+  sqlProject.value = project
+  view.value = 'sql'
+}
+
+async function refreshPool(includeGlobal = false) {
+  const version = ++poolVersion
+  try {
+    const scope = activeScope.value
+    const current = readPool(scope)
+    const [pool, headers, global] = await Promise.all([
+      current,
+      readHeaderPool(scope),
+      includeGlobal ? scope.scope_type === 'global' ? current : readPool(globalScope) : null,
+    ])
+    if (global) globalCount.value = global.items.length
+    if (version === poolVersion) {
+      scopedVariables.value = pool.effective
+      scopedHeaders.value = headers.effective
+    }
+  } catch (error) {
+    if (version === poolVersion) pushToast(explain(error), 'warn')
+  }
+}
 
 function pushToast(text: string, tone: ToastItem['tone'] = 'info') {
   const id = ++toastKey
   toasts.value = [...toasts.value, { id, tone, text }]
-  window.setTimeout(() => { toasts.value = toasts.value.filter(t => t.id !== id) }, 3000)
+  window.setTimeout(() => { toasts.value = toasts.value.filter(item => item.id !== id) }, tone === 'danger' ? 8000 : 4000)
 }
 
 function explain(error: unknown) {
@@ -90,30 +213,65 @@ function explain(error: unknown) {
     account.value = null
     void router.replace('/login')
   }
-  return error instanceof ApiError ? describeError(error) : error instanceof Error ? error.message : '操作失败。'
+  return error instanceof ApiError ? describeError(error) : error instanceof Error ? error.message : describeError(error)
+}
+
+function updateTabLocation(tab: Tab, saved: ApiCase) {
+  tab.collectionId = saved.collection_id
+  tab.folderId = saved.folder_id
+  tab.flowId = saved.flow_id
+}
+
+function syncStep(tab: Tab, flows: Scenario[]) {
+  const flow = flows.find(item => item.id === (tab.step?.flowId ?? tab.flowId))
+  if (!flow) {
+    tab.step = undefined
+    return
+  }
+  const matching = tab.step ? flow.steps[tab.step.index]?.case_id === tab.caseId : false
+  const index = matching ? tab.step!.index : flow.steps.findIndex(step => step.case_id === tab.caseId)
+  tab.step = index >= 0 ? { flowId: flow.id, index } : undefined
 }
 
 async function refresh() {
   const version = ++loadVersion
   try {
-    const [tree, items] = await Promise.all([apiRead<Library>('/library'), apiRead<Workspace>('/workspace')])
+    const [treeData, items] = await Promise.all([apiRead<Library>('/library'), apiRead<Workspace>('/workspace')])
     if (version !== loadVersion) return
-    library.value = tree
+    const previous = workspace.value
+    library.value = treeData
     workspace.value = items
-    if (environmentId.value !== null && !tree.environments.some(item => item.id === environmentId.value && item.authorized)) {
-      environmentId.value = null
-    }
+    if (!treeData.environments.some(item => item.id === environmentId.value && item.authorized)) environmentId.value = null
     for (const tab of tabs.value) {
-      if (tab.collectionId !== null && !tree.collections.some(item => item.id === tab.collectionId)) tab.collectionId = null
-      if (tab.folderId !== null && !tree.folders.some(item => item.id === tab.folderId)) tab.folderId = null
+      const oldCase = previous.cases.find(item => item.id === tab.caseId)
+      const newCaseRecord = items.cases.find(item => item.id === tab.caseId)
+      if (oldCase && newCaseRecord) {
+        if (oldCase.collection_id !== newCaseRecord.collection_id || oldCase.folder_id !== newCaseRecord.folder_id ||
+          oldCase.flow_id !== newCaseRecord.flow_id) updateTabLocation(tab, newCaseRecord)
+        if (!tab.dirty && oldCase.name !== newCaseRecord.name) tab.title = newCaseRecord.name
+      } else if (tab.caseId !== undefined && !newCaseRecord) {
+        tab.caseId = undefined
+        tab.flowId = null
+        tab.dirty = true
+      }
+      if (tab.collectionId !== null && !treeData.collections.some(item => item.id === tab.collectionId)) tab.collectionId = null
+      if (tab.folderId !== null && !treeData.folders.some(item => item.id === tab.folderId)) tab.folderId = null
+      syncStep(tab, items.scenarios)
+    }
+    openFlows.value = openFlows.value.filter(id => items.scenarios.some(flow => flow.id === id))
+    if (activeFlowId.value !== undefined && !openFlows.value.includes(activeFlowId.value)) activeFlowId.value = undefined
+    if (!activeTab.value && activeFlowId.value === undefined) {
+      if (tabs.value[0]) activate(tabs.value[0])
+      else if (items.cases[0]) selectCase(items.cases[0])
+      else if (loading.value) newCase()
     }
     loadError.value = ''
-    if (!tabs.value.length) {
-      if (items.cases.length) selectCase(items.cases[0])
-      else newCase()
-    }
+    void refreshPool(true)
   } catch (error) {
-    if (version === loadVersion) loadError.value = explain(error)
+    if (version === loadVersion) {
+      if (ready.value) pushToast(explain(error), 'warn')
+      else loadError.value = explain(error)
+    }
   } finally {
     if (version === loadVersion) loading.value = false
   }
@@ -121,7 +279,8 @@ async function refresh() {
 
 function activate(tab: Tab) {
   activeKey.value = tab.key
-  view.value = 'debug'
+  activeFlowId.value = undefined
+  view.value = 'workbench'
 }
 
 function makeTab(settings: Omit<Tab, 'key' | 'method'>) {
@@ -130,47 +289,80 @@ function makeTab(settings: Omit<Tab, 'key' | 'method'>) {
   activate(tab)
 }
 
-function newCase(location?: DraftLocation) {
-  const demo = library.value.targets.some(item => item.id === 'local-demo')
+function newCase(location?: TreeLocation) {
   makeTab({
-    title: '', collectionId: location?.collection_id ?? null, folderId: location?.folder_id ?? null,
-    initialRequest: {
-      target_id: demo ? 'local-demo' : 'unconfigured', origin: null, method: 'GET', path: demo ? '/items/1' : '',
-      query: [], headers: [], json_body: null, assertions: [{ kind: 'status', expected: 200 }],
-    },
+    title: '', collectionId: location?.project_id ?? null, folderId: location?.module_id ?? null,
+    flowId: location?.flow_id ?? null,
+    initialRequest: { target_id: 'unconfigured', method: 'GET', path: '', query: [], headers: [], json_body: null, assertions: [] },
     dirty: false,
   })
 }
 
-function selectCase(item: ApiCase, chainVariables?: string[]) {
-  aiModalOpen.value = false
+function selectCase(item: ApiCase, flow?: Scenario, index?: number) {
+  aiOpen.value = false
   const opened = tabs.value.find(tab => tab.caseId === item.id)
-  if (opened) { opened.chainVariables = chainVariables; activate(opened); return }
+  const step = flow && index !== undefined ? { flowId: flow.id, index } : undefined
+  if (opened) {
+    opened.step = step
+    syncStep(opened, workspace.value.scenarios)
+    activate(opened)
+    return
+  }
   makeTab({
-    title: item.name, caseId: item.id, collectionId: item.collection_id, folderId: item.folder_id,
-    initialRequest: item.request, analysis: item.analysis, chainVariables, dirty: false,
+    title: item.name, caseId: item.id, collectionId: item.collection_id, folderId: item.folder_id, flowId: item.flow_id,
+    initialRequest: item.request, analysis: item.analysis, step, dirty: false,
   })
+  if (activeTab.value) syncStep(activeTab.value, workspace.value.scenarios)
+}
+
+function rememberFlow(flow: Scenario) {
+  const prior = workspace.value.scenarios
+  workspace.value = { ...workspace.value, scenarios: prior.some(item => item.id === flow.id)
+    ? prior.map(item => item.id === flow.id ? flow : item) : [...prior, flow] }
+  for (const tab of tabs.value) syncStep(tab, workspace.value.scenarios)
+}
+
+function openFlow(flow: Scenario, importSteps = false) {
+  rememberFlow(flow)
+  if (!openFlows.value.includes(flow.id)) openFlows.value = [...openFlows.value, flow.id]
+  if (importSteps) flowTickets.value[flow.id] = (flowTickets.value[flow.id] ?? 0) + 1
+  activeFlowId.value = flow.id
+  view.value = 'workbench'
+}
+
+function stepLabel(tab: Tab) {
+  const flow = workspace.value.scenarios.find(item => item.id === tab.step?.flowId)
+  return flow && tab.step ? flow.name + ' · Step ' + (tab.step.index + 1) : undefined
+}
+
+function returnToFlow(tab: Tab) {
+  const flow = workspace.value.scenarios.find(item => item.id === tab.step?.flowId)
+  if (flow) openFlow(flow)
 }
 
 function openImport(draft: ImportDraft) {
-  aiModalOpen.value = false
-  const source = activeTab.value
-  const initialNotice = ['已填入调试区，可继续修改。', ...draft.warnings].join(' ')
+  const location = aiOpen.value ? aiLocation.value : { collection_id: activeTab.value?.collectionId, folder_id: activeTab.value?.folderId }
+  aiOpen.value = false
   makeTab({
-    title: draft.name, collectionId: source?.collectionId ?? null, folderId: source?.folderId ?? null,
-    initialRequest: draft.request, analysis: draft.analysis, initialNotice, dirty: true,
+    title: draft.name, collectionId: location.collection_id ?? null, folderId: location.folder_id ?? null,
+    initialRequest: draft.request, analysis: draft.analysis, dirty: true,
+    initialNotice: ['已填入调试区，可继续修改。', ...draft.warnings].join(' '),
   })
 }
 
-function closeTab(tab: Tab, confirmChanges = true) {
-  if (confirmChanges && tab.dirty && !window.confirm('关闭「' + (tab.title.trim() || '未命名接口') + '」并放弃未保存的修改？')) return
+async function closeTab(tab: Tab, confirmChanges = true) {
+  if (confirmChanges && tab.dirty && !await confirm('关闭「' + (tab.title.trim() || '未命名接口') + '」并放弃未保存的修改？')) return
   const index = tabs.value.indexOf(tab)
   tabs.value = tabs.value.filter(item => item.key !== tab.key)
-  if (activeKey.value === tab.key) {
-    const next = tabs.value[Math.max(0, index - 1)]
-    if (next) activate(next)
-    else newCase()
-  }
+  if (activeKey.value !== tab.key) return
+  activeKey.value = tabs.value[Math.max(0, index - 1)]?.key
+  if (activeKey.value === undefined && activeFlowId.value === undefined) activeFlowId.value = openFlows.value[0]
+}
+
+function closeFlow(flow: Scenario) {
+  openFlows.value = openFlows.value.filter(id => id !== flow.id)
+  if (activeFlowId.value === flow.id) activeFlowId.value = activeTab.value ? undefined : openFlows.value[0]
+  delete flowTickets.value[flow.id]
 }
 
 function bindEditor(key: number, element: Element | ComponentPublicInstance | null) {
@@ -178,60 +370,41 @@ function bindEditor(key: number, element: Element | ComponentPublicInstance | nu
   else editors.set(key, element as unknown as Editor)
 }
 
-function markChanged(tab: Tab, method: Method) {
-  tab.method = method
-  tab.dirty = true
-}
-
 function readEditor(tab: Tab) {
-  const value = editors.get(tab.key)
-  if (!value) throw new Error('请求编辑器尚未加载。')
-  return value
+  const editor = editors.get(tab.key)
+  if (!editor) throw new Error('请求编辑器尚未加载。')
+  return editor
 }
 
-function absorbExtracted(run: RunRecord) {
-  let updated: DataRow | null = null
-  const added: string[] = []
-  for (const step of run.steps) {
-    const extracted = step.result.extracted
-    if (!extracted) continue
-    for (const [name, value] of Object.entries(extracted)) {
-      if (value === '••••') continue
-      if (value === null || typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
-        if (!updated) updated = { ...sessionVars.value }
-        updated[name] = value as JsonScalar
-        added.push(name)
-      }
-    }
+function setProject(tab: Tab, value: number | null) {
+  if (tab.collectionId !== value) tab.dirty = true
+  tab.collectionId = value
+}
+
+function setModule(tab: Tab, value: number | null) {
+  if (tab.folderId !== value) tab.dirty = true
+  tab.folderId = value
+}
+
+function showLive(values: LiveExtraction[]) {
+  const entries = new Map([...live.value].reverse().map(item => [liveKey(item), item]))
+  for (const item of values) {
+    const key = liveKey(item)
+    entries.delete(key)
+    entries.set(key, item)
   }
-  if (updated) sessionVars.value = updated
-  return added
+  live.value = [...entries.values()].slice(-120).reverse()
 }
 
-function removeSessionVar(name: string) {
-  const next = { ...sessionVars.value }
-  delete next[name]
-  sessionVars.value = next
-  pushToast(`已清除临时变量 ${name}`, 'info')
+function liveKey(item: LiveExtraction) {
+  return [item.collection_id, item.folder_id, item.scenario_id, item.case_id, item.step, item.origin, item.name].join('|')
 }
 
-async function perform(action: () => Promise<void>) {
-  if (busy.value) return
-  busy.value = true
-  try {
-    await action()
-  } catch (error) {
-    pushToast(explain(error), 'danger')
-  } finally {
-    busy.value = false
-  }
-}
-
-function remember(run: RunRecord) {
-  const added = absorbExtracted(run)
-  workspace.value = { ...workspace.value, runs: [run, ...workspace.value.runs.filter(item => item.id !== run.id)].slice(0, 30) }
+function remember(run: RunRecord, step?: Tab['step']) {
+  showLive((run.live_extractions ?? []).map(item => step ? { ...item, scenario_id: step.flowId, step: step.index + 1 } : item))
+  const historyRow = { ...run, live_extractions: [] }
+  workspace.value = { ...workspace.value, runs: [historyRow, ...workspace.value.runs.filter(item => item.id !== run.id)].slice(0, 30) }
   historyFocus.value = run.id
-  return added
 }
 
 function rememberCases(saved: ApiCase[]) {
@@ -239,189 +412,280 @@ function rememberCases(saved: ApiCase[]) {
   workspace.value = { ...workspace.value, cases: [...saved, ...workspace.value.cases.filter(item => !ids.has(item.id))] }
 }
 
-async function send(tab: Tab, useSaved = false, mode: SendMode = 'target') {
+function applyOverride(name: string, value: JsonScalar) {
+  if (!Object.hasOwn(sessionVars.value, name) && Object.keys(sessionVars.value).length >= 24) {
+    pushToast('最多可保留 24 项临时覆写。', 'warn')
+    return
+  }
+  sessionVars.value = { ...sessionVars.value, [name]: value }
+}
+
+function removeOverride(name: string) {
+  const next = { ...sessionVars.value }
+  delete next[name]
+  sessionVars.value = next
+}
+
+async function perform(action: () => Promise<void>) {
+  if (busy.value) return
+  busy.value = true
+  try { await action() }
+  catch (error) { pushToast(explain(error), 'danger') }
+  finally { busy.value = false }
+}
+
+function requestVariables(tab: Tab, config: WorkspaceRequest, editor: Editor) {
+  const origin = config.origin ?? environmentTarget.value?.origin ??
+    library.value.targets.find(item => item.id === config.target_id)?.origin
+  const referenced = new Set([...JSON.stringify(config).matchAll(/\{\{([A-Za-z_][A-Za-z0-9_]{0,31})\}\}/g)].map(match => match[1]))
+  const variables: DataRow = Object.create(null)
+  for (const item of [...live.value].reverse()) {
+    if (!origin || item.origin !== origin || item.secret || !referenced.has(item.name)) continue
+    const sameCase = tab.caseId !== undefined && item.case_id === tab.caseId &&
+      item.collection_id === tab.collectionId && item.folder_id === tab.folderId
+    const upstream = tab.step && item.scenario_id === tab.step.flowId && item.step <= tab.step.index
+    if (sameCase || upstream) variables[item.name] = item.value
+  }
+  return { ...variables, ...sessionVars.value, ...editor.readVariables() }
+}
+
+async function send(tab: Tab, mode: SendMode) {
   await perform(async () => {
     sending.value = tab.key
+    tab.resultMode = 'single'
     try {
       const editor = readEditor(tab)
-      const mergedVars: DataRow = { ...sessionVars.value, ...editor.readVariables() }
-      const common = { environment_id: environmentId.value, variables: mergedVars }
-      const id = useSaved ? tab.caseId : undefined
-      const run = await (id === undefined
-        ? apiWrite<RunRecord>('/debug', 'POST', {
-            ...common,
-            request: editor.readRequest(),
-            local_send: mode === 'local',
-            public_read: mode === 'public',
-          }, 65_000)
-        : apiWrite<RunRecord>('/cases/' + id + '/run', 'POST', common, 65_000))
+      const request = editor.readRequest()
+      const saved = workspace.value.cases.find(item => item.id === tab.caseId)
+      const sameLocation = saved?.collection_id === tab.collectionId && saved?.folder_id === tab.folderId
+      const run = await apiWrite<RunRecord>('/debug', 'POST', {
+        request, case_id: sameLocation ? tab.caseId : undefined,
+        collection_id: tab.collectionId, folder_id: tab.folderId, environment_id: environmentId.value,
+        variables: mode === 'public' ? {} : requestVariables(tab, request, editor),
+        local_send: mode === 'local', public_read: mode === 'public',
+      }, 65_000)
       tab.latestRun = run
-      const extracted = remember(run)
-      const first = run.steps[0]?.result
-      if (extracted.length) pushToast(`HTTP ${first?.status_code ?? '—'} · 已提取变量：${extracted.join(', ')}`, 'success')
-      else if (first?.status === 'failed') pushToast(`HTTP ${first.status_code ?? '—'} · 断言未通过，可点击一键转 Bug 草稿`, 'warn')
-      else if (first?.status === 'error') pushToast(first.error || '请求执行异常', 'danger')
-      else pushToast(`请求成功：HTTP ${first?.status_code ?? '—'} (${first?.duration_ms ?? 0} ms)`, 'success')
-      if (id !== undefined) await refresh()
-    } finally {
-      sending.value = undefined
-    }
+      remember(run, tab.step)
+      const outcome = run.steps[0]?.result
+      if (outcome?.status === 'error') pushToast(outcome.error || '请求执行异常。', 'danger')
+      else if (outcome?.status === 'failed') pushToast('HTTP ' + (outcome.status_code ?? '—') + ' · 断言未通过。', 'warn')
+      else pushToast('已收到响应 · HTTP ' + (outcome?.status_code ?? '—'), 'success')
+      if (tab.caseId !== undefined) void refresh()
+    } finally { sending.value = undefined }
   })
 }
 
 async function persistCase(tab: Tab) {
-  const config = readEditor(tab).readRequest()
+  const request = readEditor(tab).readRequest()
   const id = tab.caseId
-  const title = tab.title.trim() || (config.method + ' ' + config.path).slice(0, 80)
   const item = await apiWrite<ApiCase>(id === undefined ? '/cases' : '/cases/' + id, id === undefined ? 'POST' : 'PUT', {
-    name: title, request: config, collection_id: tab.collectionId, folder_id: tab.folderId, analysis: tab.analysis ?? null,
+    name: tab.title.trim() || (request.method + ' ' + request.path).slice(0, 80),
+    request, collection_id: tab.collectionId, folder_id: tab.folderId, flow_id: tab.flowId ?? null, analysis: tab.analysis ?? null,
   })
+  rememberCases([item])
   tab.caseId = item.id
   tab.title = item.name
+  updateTabLocation(tab, item)
   tab.dirty = false
-  rememberCases([item])
+  if (item.flow_id) await refresh()
   return item
 }
 
-async function save(tab: Tab) {
-  await perform(async () => {
+function save(tab: Tab) {
+  return perform(async () => {
     const saved = await persistCase(tab)
-    pushToast(`接口「${saved.name}」已保存`, 'success')
+    pushToast('已保存接口「' + saved.name + '」。', 'success')
   })
 }
 
-async function duplicateTab(tab: Tab) {
-  await perform(async () => {
+function duplicateTab(tab: Tab) {
+  void perform(async () => {
     const config = readEditor(tab).readRequest()
     makeTab({
-      title: ((tab.title.trim() || config.path) + ' (副本)').slice(0, 80),
+      title: ((tab.title.trim() || config.path) + '（副本）').slice(0, 80),
       collectionId: tab.collectionId, folderId: tab.folderId, initialRequest: config, analysis: tab.analysis, dirty: true,
     })
-    pushToast('已复制为新标签页，点击「保存」可入库', 'info')
-  })
-}
-
-async function duplicateCaseItem(item: ApiCase) {
-  await perform(async () => {
-    const copy = await apiWrite<ApiCase>('/cases', 'POST', {
-      name: (item.name + ' (副本)').slice(0, 80),
-      request: item.request,
-      collection_id: item.collection_id,
-      folder_id: item.folder_id,
-      analysis: item.analysis ?? null,
-    })
-    rememberCases([copy])
-    selectCase(copy)
-    pushToast(`已复制接口「${copy.name}」`, 'success')
   })
 }
 
 async function deleteCaseById(caseId: number, title: string) {
-  if (!window.confirm(`确定删除接口「${title}」？历史运行记录仍可查看。`)) return
-  await perform(async () => {
+  if (!await confirm('删除接口「' + title + '」？')) return
+  void perform(async () => {
     await apiWrite<void>('/cases/' + caseId, 'DELETE')
-    const opened = tabs.value.find(t => t.caseId === caseId)
-    if (opened) closeTab(opened, false)
+    for (const tab of tabs.value.filter(item => item.caseId === caseId)) closeTab(tab, false)
     await refresh()
-    pushToast(`已删除接口「${title}」`, 'info')
+    pushToast('已删除接口「' + title + '」。')
   })
 }
 
-async function addCurrent(tab: Tab) {
-  await perform(async () => {
-    const builder = chain.value
-    if (!builder?.canAppend(1)) throw new Error('链路最多支持 30 个请求，或正有链路操作进行中。')
-    const current = !tab.dirty && workspace.value.cases.find(item => item.id === tab.caseId)
-    const saved = current || await persistCase(tab)
-    if (!builder.appendCases([saved.id])) throw new Error('请求已保存，请到「接口链路」手动选择。')
-    pushToast(`「${saved.name}」已加入当前链路`, 'success')
+function chooseFlow(tab?: Tab, items: ApiCase[] = []) {
+  const flows = workspace.value.scenarios
+  const flow = flows.find(item => item.id === tab?.step?.flowId) ??
+    flows.find(item => item.folder_id === (tab?.folderId ?? items[0]?.folder_id) && item.folder_id != null) ?? flows[0]
+  attachFlowId.value = flow?.id ?? null
+  attach.value = { tab, items }
+  aiOpen.value = false
+}
+
+function attachCases() {
+  const selection = attach.value
+  const flowId = attachFlowId.value
+  if (!selection || flowId === null) return
+  void perform(async () => {
+    const saved = selection.tab && (workspace.value.cases.find(item => item.id === selection.tab?.caseId && !selection.tab.dirty) ||
+      await persistCase(selection.tab))
+    const ids = saved ? [saved.id] : selection.items.map(item => item.id)
+    const input = { flow_id: flowId, case_ids: ids }
+    type Result = { requires_confirmation: boolean; missing_variables?: string[]; flow?: Scenario }
+    let result = await apiWrite<Result>('/tree/flow-import', 'POST', input)
+    if (result.requires_confirmation) {
+      if (!await confirm('目标模块缺少变量 ' + (result.missing_variables ?? []).join('、') + '。继续引入？')) return
+      result = await apiWrite<Result>('/tree/flow-import', 'POST', { ...input, confirm_missing: true })
+    }
+    attach.value = undefined
+    if (result.flow) openFlow(result.flow)
+    await refresh()
+    pushToast('已引入 ' + ids.length + ' 个接口步骤。', 'success')
   })
 }
 
-function addSaved(items: ApiCase[]) {
-  aiModalOpen.value = false
-  rememberCases(items)
-  if (!chain.value?.appendCases(items.map(item => item.id))) {
-    pushToast('用例已入库，但当前链路空间不足', 'warn')
-    return
-  }
-  view.value = 'scenarios'
-  pushToast(`已将 ${items.length} 条用例加入接口链路`, 'success')
+function openLoop(tab: Tab) {
+  loopMode.value = 'count'
+  loopRounds.value = 3
+  loopDatasetId.value = null
+  loopReadMode.value = null
+  loopTab.value = tab
 }
 
-async function exportCase(scope: { case_id: number } | { collection_id: number }) {
-  await perform(async () => {
+function runLoop() {
+  const tab = loopTab.value
+  if (!tab) return
+  void perform(async () => {
+    const rounds = Number(loopRounds.value)
+    if (!Number.isSafeInteger(rounds) || rounds < 1 || rounds > 100) throw new Error('轮数需在 1 至 100 之间。')
+    const dataset = loopMode.value === 'csv' ? loopDatasets.value.find(item => item.id === loopDatasetId.value) : undefined
+    if (loopMode.value === 'csv' && !dataset) throw new Error('请选择当前作用域的 CSV 数据集。')
+    const saved = workspace.value.cases.find(item => item.id === tab.caseId && !tab.dirty) || await persistCase(tab)
+    const job = await apiWrite<Job>('/jobs', 'POST', {
+      name: saved.name, case_ids: [saved.id], environment_id: environmentId.value,
+      repeat: rounds, dataset_id: dataset?.id ?? null, read_mode: dataset ? loopReadMode.value : null,
+      timeout_seconds: 180, loop: true, failure_policy: 'continue',
+    })
+    tab.loopId = job.id
+    tab.loopTotal = job.total
+    tab.resultMode = 'loop'
+    loopTab.value = undefined
+  })
+}
+
+function changeLoopDataset() {
+  const item = loopDatasets.value.find(dataset => dataset.id === loopDatasetId.value)
+  if (item) loopRounds.value = Math.min(item.row_count, 100)
+}
+
+function exportCase(scope: { case_id: number } | { collection_id: number }) {
+  return perform(async () => {
     const file = await apiWrite<{ filename: string; source: string }>('/exports/pytest', 'POST', scope)
     downloadFile(file.filename, file.source, 'text/x-python')
-    pushToast(`已导出 ${file.filename}`, 'success')
+    pushToast('已导出 ' + file.filename, 'success')
   })
 }
 
-async function draftBugFromTab(tab: Tab) {
+function draftBugFromTab(tab: Tab) {
   const run = tab.latestRun
   const step = run?.steps[0]
-  if (!run || !step || step.result.status !== 'failed' || step.result.status_code === null) return
-  await perform(async () => {
-    const draft = await apiWrite<BugDraft>('/bug-drafts', 'POST', {
-      kind: 'run', source_id: run.id, step_number: 1,
-    })
-    pushToast(`已生成 Bug 草稿 #${draft.id}，可在「导入与记录 -> Bug 草稿」查看`, 'success')
-  })
+  if (!run || step?.result.status !== 'failed' || step.result.status_code === null) return
+  bugSource.value = { kind: 'run', source_id: run.id, step_number: 1, name: tab.title || step.name, result: step.result }
 }
 
-function openHistory(run: RunRecord) {
-  remember(run)
-  view.value = 'hub'
-  hubTab.value = 'runs'
+function runProject(id: number, label: string) {
+  projectBatch.value = { id, label }
+  view.value = 'jobs'
 }
 
-function openImportHub() {
-  view.value = 'hub'
-  hubTab.value = 'import'
+function chooseEnvironment(event: Event) {
+  const select = event.target as HTMLSelectElement
+  const choice = select.value
+  if (choice === 'manage') envOpen.value = true
+  else if (choice === 'reports') {
+    projectBatch.value = undefined
+    view.value = 'jobs'
+  } else if (choice === 'records') {
+    view.value = 'hub'
+    hubTab.value = 'import'
+  } else {
+    environmentId.value = choice ? Number(choice) : null
+    return
+  }
+  select.value = String(environmentId.value ?? '')
 }
 
-function analyzeImport(
-  draft: ImportDraft,
-  location: DraftLocation = { collection_id: null, folder_id: null },
-  observed: ObservedResponse | null = null,
-) {
-  aiLocation.value = location
+function analyzeImport(draft: ImportDraft) {
+  aiLocation.value = { collection_id: activeTab.value?.collectionId ?? null, folder_id: activeTab.value?.folderId ?? null }
   aiSource.value = draft
-  aiObserved.value = observed
-  aiModalOpen.value = true
+  aiObserved.value = null
+  aiMode.value = 'requirement'
+  aiOpen.value = true
 }
 
-async function openAi(tab = activeTab.value) {
-  if (!tab) { aiModalOpen.value = true; return }
-  await perform(async () => {
-    const config = readEditor(tab).readRequest()
-    const lastResult = tab.latestRun?.steps[0]?.result
-    const status = lastResult?.status_code
-    const observed: ObservedResponse | null = lastResult && (lastResult.status_code !== null || lastResult.body)
-      ? { status_code: lastResult.status_code, body: lastResult.body.slice(0, 4000) }
-      : null
-    analyzeImport({
-      name: tab.title.trim() || config.method + ' ' + config.path,
-      request: config,
-      analysis: tab.analysis ?? { source: 'observed', status_codes: status ? [status] : [] },
-      warnings: [],
-    }, { collection_id: tab.collectionId, folder_id: tab.folderId }, observed)
-  })
+function openAi(mode: 'document' | 'requirement', tab = activeFlowId.value === undefined ? activeTab.value : undefined) {
+  aiSource.value = undefined
+  aiObserved.value = null
+  const flow = activeFlow.value
+  aiLocation.value = { collection_id: tab?.collectionId ?? flow?.collection_id ?? null, folder_id: tab?.folderId ?? flow?.folder_id ?? null }
+  if (tab) {
+    try {
+      const request = readEditor(tab).readRequest()
+      const observed = tab.latestRun?.steps[0]?.result
+      aiObserved.value = observed && (observed.status_code !== null || observed.body)
+        ? { status_code: observed.status_code, body: observed.body.slice(0, 4000) } : null
+      aiSource.value = {
+        name: tab.title.trim() || request.method + ' ' + request.path,
+        request, analysis: tab.analysis ?? { source: 'observed', status_codes: observed?.status_code ? [observed.status_code] : [] },
+        warnings: [],
+      }
+    } catch (error) {
+      if (mode === 'requirement' && tab.dirty) pushToast(explain(error), 'warn')
+    }
+  }
+  aiMode.value = mode
+  aiOpen.value = true
+}
+
+function locate(item: LiveExtraction) {
+  const source = workspace.value.cases.find(entry => entry.id === item.case_id)
+  if (!source) return
+  const flow = workspace.value.scenarios.find(entry => entry.id === item.scenario_id)
+  const index = flow?.steps[item.step - 1]?.case_id === source.id ? item.step - 1 :
+    flow?.steps.findIndex(step => step.case_id === source.id)
+  selectCase(source, flow, index !== undefined && index >= 0 ? index : undefined)
+  poolScope.value = undefined
+}
+
+function changeLayout() {
+  stacked.value = !stacked.value
+  try { localStorage.setItem('testfusion.api-workbench.request-stacked', String(stacked.value)) } catch { /* preference is optional */ }
 }
 
 function onKeyDown(event: KeyboardEvent) {
-  if (event.key === 'Escape') {
-    aiModalOpen.value = false
-    envModalOpen.value = false
-    varsDrawerOpen.value = false
-  }
+  if (event.key !== 'Escape') return
+  if (confirmation.value) { answer(false); return }
+  if (busy.value) return
+  if (aiOpen.value) aiOpen.value = false
+  else if (poolScope.value) poolScope.value = undefined
+  else if (envOpen.value) envOpen.value = false
+  else if (bugSource.value) bugSource.value = undefined
+  else if (attach.value) attach.value = undefined
+  else if (loopTab.value) loopTab.value = undefined
 }
 
-watch(environmentId, () => {
-  if (!loading.value) pushToast(`执行环境：${currentEnvironment.value?.name || '直接按 URL 发送'}`, 'info')
+watch(activeScopeKey, () => {
+  scopedVariables.value = []
+  scopedHeaders.value = []
+  if (!loading.value) void refreshPool()
 })
-
 onMounted(() => {
+  try { stacked.value = localStorage.getItem('testfusion.api-workbench.request-stacked') === 'true' } catch { /* preference is optional */ }
   void refresh()
   window.addEventListener('keydown', onKeyDown)
 })
@@ -429,263 +693,269 @@ onUnmounted(() => { window.removeEventListener('keydown', onKeyDown) })
 </script>
 
 <template>
-  <section class="api-workbench" aria-label="接口测试工作台">
-    <header class="surface context-bar">
-      <div class="ctx-group">
-        <span class="api-pill indigo"><span class="api-dot"></span>接口自动化工作台</span>
-        <span class="ctx-divider"></span>
-        <label for="api-env-select" style="font-size:12.5px;color:var(--muted);font-weight:600;">测试环境</label>
-        <select id="api-env-select" v-model="environmentId" :disabled="busy || loading" style="min-width:175px;">
-          <option :value="null">直接按 URL 发送</option>
-          <option v-for="item in library.environments" :key="item.id" :value="item.id" :disabled="!item.authorized">
-            {{ item.name }}{{ item.authorized ? '' : '（目标未开放）' }}
-          </option>
-        </select>
-        <button type="button" class="api-btn secondary sm" :disabled="loading" @click="envModalOpen = true">配置环境与变量</button>
+  <section class="api-workbench app-wrap" aria-label="接口测试工作台">
+    <header class="topbar">
+      <RouterLink class="brand" to="/dashboard" title="返回平台工作台">
+        <div class="brand-logo" aria-hidden="true">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+            <polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/>
+          </svg>
+        </div>
+        <div>
+          <h1 class="brand-title">TestFusion-AI · 接口测试工作台</h1>
+          <p class="brand-sub">四层作用域变量池 · 公共请求头继承 · 模块业务流程 · AI 双模式用例设计</p>
+        </div>
+      </RouterLink>
+      <div class="topbar-mid">
+        <div class="env-chip">
+          <span class="env-dot"></span>
+          <select class="select sm wb-environment" aria-label="执行环境" :value="environmentId ?? ''" :disabled="busy || loading" @change="chooseEnvironment">
+            <option value="">直接按 URL 发送</option>
+            <option v-for="item in library.environments" :key="item.id" :value="item.id" :disabled="!item.authorized">
+              {{ item.name }}{{ item.authorized ? '' : '（目标未开放）' }}
+            </option>
+            <optgroup label="工作台工具">
+              <option value="manage">管理环境</option>
+              <option value="reports">批量执行与报告</option>
+              <option value="records">导入与执行记录</option>
+            </optgroup>
+          </select>
+          <span class="env-url mono" :title="environmentTarget?.origin">{{ environmentTarget?.origin }}</span>
+        </div>
       </div>
-      <div class="ctx-group">
-        <span class="api-pill teal"><span class="api-dot"></span>临时变量 {{ sessionVarNames.length }} 项</span>
-        <button type="button" class="api-btn soft sm" @click="varsDrawerOpen = true">变量作用域</button>
+      <div class="topbar-actions">
+        <button type="button" class="btn soft sm" :disabled="!ready" @click="openPool(globalScope)">
+          <span>{x} 全局变量池</span><span class="pill indigo wb-global-count">{{ globalCount }}</span>
+        </button>
+        <button type="button" class="btn flow sm" :disabled="!ready" @click="openAi('requirement')">✨ AI 分析中心</button>
+        <button type="button" class="btn primary sm" :disabled="!ready || busy" @click="view = 'workbench'; tree?.openNewProject()">+ 新建项目</button>
       </div>
     </header>
 
-    <nav class="module-tabs" aria-label="接口测试功能切换">
-      <button type="button" class="module-tab" :class="{ active: view === 'debug' }" @click="view = 'debug'">
-        接口调试与集合 <span class="tab-badge">{{ workspace.cases.length }}</span>
-      </button>
-      <button type="button" class="module-tab" :class="{ active: view === 'scenarios' }" @click="view = 'scenarios'">
-        接口链路 <span class="tab-badge">{{ workspace.scenarios.length }}</span>
-      </button>
-      <button type="button" class="module-tab" :class="{ active: view === 'datasets' }" @click="view = 'datasets'">
-        测试数据集 <span class="tab-badge">{{ library.datasets.length }}</span>
-      </button>
-      <button type="button" class="module-tab" :class="{ active: view === 'jobs' }" @click="view = 'jobs'">
-        批量执行与报告
-      </button>
-      <button type="button" class="module-tab" :class="{ active: view === 'hub' }" @click="view = 'hub'">
-        导入与执行记录 <span class="tab-badge">{{ workspace.runs.length }}</span>
-      </button>
-    </nav>
-
     <div v-if="loading" class="surface api-empty" role="status">正在加载接口测试工作台…</div>
     <div v-if="loadError" class="api-stack">
-      <StatusMessage :message="loadError" />
+      <StatusMessage :message="loadError" tone="error" />
       <button class="api-btn secondary api-fit" type="button" @click="refresh">重试加载</button>
     </div>
 
-    <div v-show="view === 'debug' && ready" class="api-split">
-      <ApiCaseLibrary
-        :library="library" :cases="workspace.cases" :runs="workspace.runs" :active-case="activeTab?.caseId" :disabled="busy"
-        @select="selectCase" @new-case="newCase" @duplicate-case="duplicateCaseItem"
-        @delete-case="item => deleteCaseById(item.id, item.name)" @open-run="openHistory"
-        @open-import="openImportHub" @refresh="refresh" @export="exportCase"
-      />
-
-      <section class="surface editor-pane">
-        <div class="req-tabs-bar" role="group" aria-label="已打开的接口标签">
-          <div v-for="tab in tabs" :key="tab.key" class="req-tab" :class="{ active: tab.key === activeKey }" @click="activate(tab)">
-            <span class="method-badge" :data-method="tab.method" style="min-width:34px;font-size:10px;">{{ tab.method }}</span>
-            <span class="tree-text">{{ tab.title.trim() || '未命名接口' }}</span>
-            <span v-if="tab.dirty" class="dirty-dot" title="有未保存更改"></span>
-            <button type="button" class="req-tab-close" :aria-label="'关闭 ' + (tab.title.trim() || '未命名接口')" @click.stop="closeTab(tab)">
-              <X :size="12" />
-            </button>
+    <ApiSplitPane v-if="ready" v-show="view === 'workbench'" class="workbench wb-main-split" storage-key="tree" unit="px"
+      :initial="300" :minimum="220" :maximum="560" label="调整项目树宽度">
+      <template #left>
+        <ApiCaseLibrary ref="tree" :library="library" :cases="workspace.cases" :scenarios="workspace.scenarios"
+          :active-case="activeFlowId === undefined ? activeTab?.caseId : undefined" :active-flow="activeFlowId" :disabled="busy"
+          @select="selectCase" @open-flow="openFlow" @new-case="newCase" @open-pool="openPool($event)"
+          @delete-case="item => deleteCaseById(item.id, item.name)"
+          @refresh="refresh" @export="exportCase" @run-project="runProject"
+          @configure-database="databaseDialog = $event" @open-sql="openProjectSql" />
+      </template>
+      <template #right>
+        <main class="workspace" aria-label="接口及业务流程">
+          <div class="open-tabs" role="group" aria-label="已打开的标签">
+            <div v-for="tab in tabs" :key="'request-' + tab.key" class="open-tab" :class="{ active: activeFlowId === undefined && tab.key === activeKey }">
+              <button type="button" class="wb-tab-label" :title="tab.title || '未命名接口'" @click="activate(tab)">
+                <span class="method wb-tab-method" :class="'m-' + tab.method">{{ tab.method }}</span>
+                <span class="tree-text">{{ tab.title.trim() || '未命名接口' }}</span>
+                <span v-if="tab.dirty" class="dirty-dot" title="有未保存更改"></span>
+              </button>
+              <button type="button" class="open-tab-close" :aria-label="'关闭 ' + (tab.title.trim() || '未命名接口')" @click="closeTab(tab)">
+                ✕
+              </button>
+            </div>
+            <div v-for="flow in flowTabs" :key="'flow-' + flow.id" class="open-tab" :class="{ active: activeFlowId === flow.id }">
+              <button type="button" class="wb-tab-label" :title="flow.name" @click="openFlow(flow)">
+                <span class="pill flow wb-tab-flow">流程</span><span class="tree-text">{{ flow.name }}</span>
+              </button>
+              <button type="button" class="open-tab-close" :aria-label="'关闭 ' + flow.name" @click="closeFlow(flow)">✕</button>
+            </div>
           </div>
-          <button type="button" class="api-icon-sm" style="margin:0 4px 4px;" title="新建接口标签" :disabled="busy" @click="newCase()">
-            <Plus :size="15" />
-          </button>
+
+          <div class="ws-body">
+            <div v-if="!activeTab && activeFlowId === undefined" class="empty-state wb-empty-editor">
+              <strong>未打开任何接口或流程</strong>
+              <p>请点击左侧项目树中的单接口或业务流程开始调试。</p>
+              <button v-if="!library.collections.length" type="button" class="btn secondary sm" :disabled="busy" @click="newCase()">+ 新建接口</button>
+            </div>
+            <div v-for="tab in tabs" v-show="activeFlowId === undefined && tab.key === activeKey" :key="tab.key" class="wb-request-tab">
+              <ApiRequestEditor
+                :ref="(el: Element | ComponentPublicInstance | null) => bindEditor(tab.key, el)"
+                :title="tab.title" :collection-id="tab.collectionId" :folder-id="tab.folderId"
+                :collections="library.collections" :folders="library.folders" :case-id="tab.caseId" :flow-id="tab.flowId"
+                :flow-label="stepLabel(tab)" :stacked="stacked"
+                :targets="library.targets" :environment-target="environmentTarget"
+                :initial-request="tab.initialRequest" :initial-notice="tab.initialNotice" :show-body="!!tab.initialNotice"
+                :variable-names="variableNames" :resolved-vars="resolvedVars" :chain-variables="activeChainVariables"
+                :scoped-variables="scopedVariables" :inherited-headers="scopedHeaders" :csv-columns="activeCsvColumns"
+                :busy="busy" :sending="sending === tab.key"
+                :public-read-enabled="library.public_read_enabled" :local-send-enabled="library.local_send_enabled"
+                @update:title="value => { tab.title = value; tab.dirty = true }"
+                @update:collection-id="setProject(tab, $event)" @update:folder-id="setModule(tab, $event)"
+                @change="value => { tab.method = value; tab.dirty = true }" @submit="send(tab, $event)"
+                @save="save(tab)" @open-ai="openAi('requirement', tab)" @open-loop="openLoop(tab)"
+                @change-layout="changeLayout" @return-to-flow="returnToFlow(tab)"
+                @open-pool="tabName => openPool(tabName === 'headers' ? headerScopeForTab(tab) : scopeForTab(tab), tabName ?? 'fixed')"
+                @variables-changed="refreshPool(true)"
+                @add-to-chain="chooseFlow(tab)" @duplicate="duplicateTab(tab)"
+                @export-pytest="tab.caseId && exportCase({ case_id: tab.caseId })"
+                @remove="tab.caseId && deleteCaseById(tab.caseId, tab.title || '当前接口')" @import-request="openImport"
+              >
+                <template #response>
+                  <ApiResponseView v-show="tab.resultMode !== 'loop'" :result="tab.latestRun?.steps[0]?.result" workbench
+                    :running="sending === tab.key" :can-draft-bug="!!tab.latestRun" :busy="busy" :live="tab.latestRun?.live_extractions"
+                    @create-bug="draftBugFromTab(tab)">
+                    <template #modes>
+                      <div class="segmented">
+                        <button type="button" class="active" @click="tab.resultMode = 'single'">单次响应</button>
+                        <button type="button" @click="tab.resultMode = 'loop'">循环迭代明细 ({{ tab.loopTotal ?? 0 }})</button>
+                      </div>
+                    </template>
+                  </ApiResponseView>
+                  <div v-show="tab.resultMode === 'loop'" class="resp-head">
+                    <div class="segmented">
+                      <button type="button" @click="tab.resultMode = 'single'">单次响应</button>
+                      <button type="button" class="active" @click="tab.resultMode = 'loop'">循环迭代明细 ({{ tab.loopTotal ?? 0 }})</button>
+                    </div>
+                  </div>
+                  <ApiLoopResults v-if="tab.loopId" v-show="tab.resultMode === 'loop'" :job-id="tab.loopId"
+                    @rerun="value => { tab.loopId = value; tab.loopTotal = 1 }" @live="showLive" @finished="refresh" />
+                  <div v-else-if="tab.resultMode === 'loop'" class="empty-state">
+                    <strong>暂无循环迭代记录</strong>
+                    <p>点击顶部「↻ 循环运行」按次数或 CSV 数据集执行，查看每次代入的变量明细。</p>
+                  </div>
+                </template>
+              </ApiRequestEditor>
+            </div>
+
+          <ApiScenarioEditor v-for="flow in flowTabs" v-show="activeFlowId === flow.id" :key="flow.id"
+            :scenario="flow" :cases="workspace.cases" :library="library" :environment-id="environmentId" :disabled="busy"
+            :import-ticket="flowTickets[flow.id]" @saved="rememberFlow" @refresh="refresh"
+            @edit-case="selectCase" @new-step="newCase" @live="showLive" />
+          </div>
+        </main>
+      </template>
+    </ApiSplitPane>
+
+    <section v-if="ready && view !== 'workbench'" class="wb-tools-view">
+      <button class="btn secondary sm api-fit" type="button" @click="view = 'workbench'">← 返回项目工作台</button>
+      <ApiProjectSqlPanel v-if="view === 'sql' && sqlProject" :key="sqlProject.id" :project="sqlProject"
+        :revision="databaseRevision" @configure="databaseDialog = sqlProject" />
+      <ApiJobsPanel v-if="view === 'jobs'" :workspace="workspace" :library="library" :environment-id="environmentId"
+        :project="projectBatch" @refresh="refresh" />
+
+      <div v-if="view === 'hub'" class="api-stack">
+        <div class="segmented api-fit">
+          <button type="button" :class="{ active: hubTab === 'import' }" @click="hubTab = 'import'">导入请求 / OpenAPI / cURL</button>
+          <button type="button" :class="{ active: hubTab === 'runs' }" @click="hubTab = 'runs'">运行记录</button>
+          <button type="button" :class="{ active: hubTab === 'bugs' }" @click="hubTab = 'bugs'">Bug 草稿</button>
         </div>
+        <ApiImportPanel v-if="hubTab === 'import'" mode="import"
+          :library="library" :cases="workspace.cases" :source-location="{ collection_id: activeTab?.collectionId ?? null, folder_id: activeTab?.folderId ?? null }"
+          :environment-id="environmentId" :session-variables="sessionVars"
+          @open="openImport" @open-saved="selectCase" @analyze="analyzeImport" @open-ai-center="openAi('document')"
+          @use-current="openAi('requirement')" @show-request="view = 'workbench'" @saved="rememberCases"
+          @add-to-chain="items => chooseFlow(undefined, items)" @record-run="remember" @refresh="refresh" />
+        <ApiWorkspacePanel v-else :mode="hubTab" :workspace="workspace" :run-id="historyFocus" @refresh="refresh" />
+      </div>
+    </section>
 
-        <div v-if="chainSummary.count" class="api-chain-strip" style="border-bottom:1px solid var(--line);">
-          <div class="api-chain-strip-title">
-            <strong style="font-size:12.5px;">待编排链路：{{ chainSummary.title || '当前链路' }}（{{ chainSummary.count }} 个步骤）</strong>
-          </div>
-          <button type="button" class="api-btn soft xs" @click="view = 'scenarios'">前往编排并运行 →</button>
+    <ApiAiWorkbench v-if="ready && aiOpen" :initial-mode="aiMode" :current="aiSource" :observed="aiObserved"
+      :library="library" :cases="workspace.cases" :location="aiLocation" :environment-id="environmentId"
+      @close="aiOpen = false" @open="openImport" @open-saved="selectCase" @saved="rememberCases"
+      @add-to-chain="items => chooseFlow(undefined, items)" @record-run="remember" @refresh="refresh" />
+
+    <ApiVariableCenter v-if="ready && poolScope" :key="poolScope.scope_type + ':' + poolScope.scope_id + ':' + poolTab"
+      :initial="poolScope" :initial-tab="poolTab" :library="library" :cases="workspace.cases" :scenarios="workspace.scenarios"
+      :active-case="activeTab?.caseId" :live="live" :overrides="sessionVars" @close="poolScope = undefined"
+      @changed="refresh" @locate="locate" @set-override="applyOverride" @remove-override="removeOverride"
+      @clear-overrides="sessionVars = {}" />
+
+    <ApiProjectDatabaseDialog v-if="ready && databaseDialog" :key="databaseDialog.id" :project="databaseDialog"
+      :inside-sql="view === 'sql'" @close="databaseDialog = undefined" @changed="databaseRevision++"
+      @open-sql="openProjectSql(databaseDialog)" />
+
+    <div v-if="ready && envOpen" class="wb-modal-bg" @click.self="envOpen = false">
+      <div class="wb-modal" role="dialog" aria-modal="true" aria-label="管理测试环境">
+        <div class="wb-modal-head">
+          <h2>管理测试环境</h2>
+          <button type="button" class="api-icon-sm" aria-label="关闭弹窗" @click="envOpen = false"><X :size="16" /></button>
         </div>
+        <div class="wb-modal-body"><ApiLibraryPanel mode="environments" :library="library" @refresh="refresh" /></div>
+      </div>
+    </div>
 
-        <template v-for="tab in tabs" :key="tab.key">
-          <div v-show="tab.key === activeKey" style="display:flex;flex-direction:column;flex:1 1 auto;min-width:0;">
-            <ApiRequestEditor
-              :ref="(el: Element | ComponentPublicInstance | null) => bindEditor(tab.key, el)"
-              v-model:title="tab.title"
-              v-model:collection-id="tab.collectionId"
-              v-model:folder-id="tab.folderId"
-              :collections="library.collections"
-              :folders="library.folders"
-              :case-id="tab.caseId"
-              :targets="library.targets"
-              :environment-target="environmentTarget"
-              :initial-request="tab.initialRequest"
-              :initial-notice="tab.initialNotice"
-              :show-body="!!tab.initialNotice"
-              :variable-names="variableNames"
-              :resolved-vars="resolvedVars"
-              :chain-variables="tab.chainVariables"
-              :busy="busy"
-              :sending="sending === tab.key"
-              :public-read-enabled="library.public_read_enabled"
-              :local-send-enabled="library.local_send_enabled"
-              @change="markChanged(tab, $event)"
-              @submit="send(tab, false, $event)"
-              @save="save(tab)"
-              @open-ai="openAi(tab)"
-              @add-to-chain="addCurrent(tab)"
-              @duplicate="duplicateTab(tab)"
-              @export-pytest="tab.caseId && exportCase({ case_id: tab.caseId })"
-              @remove="tab.caseId && deleteCaseById(tab.caseId, tab.title || '当前用例')"
-              @import-request="openImport"
-            />
-            <ApiResponseView
-              :result="tab.latestRun?.steps[0]?.result"
-              :running="sending === tab.key"
-              :can-draft-bug="tab.latestRun !== undefined"
-              :busy="busy"
-              @create-bug="draftBugFromTab(tab)"
-            />
+    <div v-if="loopTab" class="wb-modal-bg" @click.self="!busy && (loopTab = undefined)">
+      <form class="wb-modal wb-modal-compact" role="dialog" aria-modal="true" aria-label="循环运行设置" @submit.prevent="runLoop">
+        <div class="wb-modal-head">
+          <h2>参数化循环运行设置</h2>
+          <button type="button" class="api-icon-sm" aria-label="关闭弹窗" :disabled="busy" @click="loopTab = undefined"><X :size="16" /></button>
+        </div>
+        <div class="wb-modal-body">
+          <div class="segmented api-fit">
+            <button type="button" :class="{ active: loopMode === 'count' }" @click="loopMode = 'count'">指定次数</button>
+            <button type="button" :class="{ active: loopMode === 'csv' }" @click="loopMode = 'csv'">按 CSV 运行</button>
           </div>
-        </template>
+          <template v-if="loopMode === 'csv'">
+            <label class="field"><span>CSV 数据集</span><select v-model="loopDatasetId" :disabled="busy" @change="changeLoopDataset">
+              <option :value="null">请选择数据集</option>
+              <option v-for="item in loopDatasets" :key="item.id" :value="item.id">{{ item.name }}（{{ item.row_count }} 行）</option>
+            </select></label>
+            <p v-if="!loopDatasets.length" class="api-muted">可在变量池的「CSV 数据集」中新增当前作用域的数据。</p>
+            <label class="field"><span>读取方式</span><select v-model="loopReadMode" :disabled="busy">
+              <option :value="null">按数据集配置</option>
+              <option v-for="(label, value) in datasetModes" :key="value" :value="value">{{ label }}</option>
+            </select></label>
+          </template>
+          <label class="field"><span>运行轮数</span><input v-model.number="loopRounds" type="number" min="1" max="100" required :disabled="busy" /></label>
+          <p class="api-muted">每轮重新计算动态变量和前置脚本。未保存的请求会先保存。</p>
+        </div>
+        <div class="wb-modal-foot">
+          <button type="button" class="api-btn secondary" :disabled="busy" @click="loopTab = undefined">取消</button>
+          <button type="submit" class="btn primary sm" :disabled="busy || (loopMode === 'csv' && !loopDatasetId)">▶ 开始循环执行</button>
+        </div>
+      </form>
+    </div>
+
+    <div v-if="attach" class="wb-modal-bg" @click.self="!busy && (attach = undefined)">
+      <form class="wb-modal wb-modal-compact" role="dialog" aria-modal="true" aria-label="加入业务流程" @submit.prevent="attachCases">
+        <div class="wb-modal-head">
+          <h2>加入业务流程</h2>
+          <button type="button" class="api-icon-sm" aria-label="关闭弹窗" :disabled="busy" @click="attach = undefined"><X :size="16" /></button>
+        </div>
+        <div class="wb-modal-body">
+          <label v-if="workspace.scenarios.length" class="field"><span>选择业务流程</span><select v-model="attachFlowId" :disabled="busy">
+            <option :value="null">请选择业务流程</option>
+            <option v-for="flow in workspace.scenarios" :key="flow.id" :value="flow.id">
+              {{ [library.collections.find(item => item.id === flow.collection_id)?.name,
+                library.folders.find(item => item.id === flow.folder_id)?.name, flow.name].filter(Boolean).join(' / ') }}
+            </option>
+          </select></label>
+          <p v-else class="api-muted">先在左侧模块旁点「+」新建业务流程。</p>
+        </div>
+        <div class="wb-modal-foot">
+          <button type="button" class="api-btn secondary" :disabled="busy" @click="attach = undefined">取消</button>
+          <button type="submit" class="api-btn primary" :disabled="busy || !attachFlowId">加入步骤</button>
+        </div>
+      </form>
+    </div>
+
+    <ApiBugDialog v-if="bugSource" :source="bugSource" @close="bugSource = undefined"
+      @saved="draft => { bugSource = undefined; pushToast('已生成 Bug 草稿 #' + draft.id + '。', 'success') }" />
+
+    <div v-if="confirmation" class="modal-bg open wb-confirm" @click.self="answer(false)">
+      <section class="modal sm" role="alertdialog" aria-modal="true" :aria-label="confirmation.title">
+        <div class="modal-head">
+          <h2>{{ confirmation.title }}</h2>
+          <button class="icon-btn" type="button" aria-label="关闭" @click="answer(false)">✕</button>
+        </div>
+        <div class="modal-body"><p class="wb-confirm-text">{{ confirmation.message }}</p></div>
+        <div class="modal-foot">
+          <button class="btn secondary sm" type="button" @click="answer(false)">取消</button>
+          <button class="btn danger sm" type="button" @click="answer(true)">确认</button>
+        </div>
       </section>
     </div>
 
-    <ApiScenarioEditor
-      ref="chain" v-show="view === 'scenarios' && ready"
-      :cases="workspace.cases" :scenarios="workspace.scenarios" :collections="library.collections"
-      :environment-id="environmentId" :environment-name="currentEnvironment?.name" :disabled="busy"
-      @summary="(title, count) => chainSummary = { title, count }"
-      @edit-case="selectCase" @record-run="remember" @open-run="openHistory" @refresh="refresh"
-    />
-
-    <template v-if="ready">
-      <ApiLibraryPanel v-if="view === 'datasets'" mode="datasets" :library="library" @refresh="refresh" />
-      <ApiJobsPanel v-if="view === 'jobs'" :workspace="workspace" :library="library" :environment-id="environmentId" @refresh="refresh" />
-
-      <div v-if="view === 'hub'" class="api-stack">
-        <div class="segmented" style="justify-self:start;">
-          <button type="button" :class="{ active: hubTab === 'import' }" @click="hubTab = 'import'">导入请求 / OpenAPI / cURL</button>
-          <button type="button" :class="{ active: hubTab === 'runs' }" @click="hubTab = 'runs'">运行记录 ({{ workspace.runs.length }})</button>
-          <button type="button" :class="{ active: hubTab === 'bugs' }" @click="hubTab = 'bugs'">Bug 草稿</button>
-        </div>
-        <ApiImportPanel
-          v-if="hubTab === 'import'" mode="import"
-          :library="library" :cases="workspace.cases" :source="aiSource" :source-location="aiLocation"
-          :environment-id="environmentId" :session-variables="sessionVars"
-          @open="openImport" @open-saved="selectCase" @analyze="analyzeImport"
-          @use-current="openAi()" @show-request="view = 'debug'"
-          @saved="rememberCases" @add-to-chain="addSaved" @record-run="remember" @refresh="refresh"
-        />
-        <ApiWorkspacePanel v-else :mode="hubTab" :workspace="workspace" :run-id="historyFocus" @refresh="refresh" />
-      </div>
-    </template>
-
-    <!-- AI 生成用例弹窗 -->
-    <div v-show="ready && aiModalOpen" class="wb-modal-bg" @click.self="aiModalOpen = false">
-      <div class="wb-modal" role="dialog" aria-modal="true" aria-label="AI 生成接口测试用例">
-        <div class="wb-modal-head">
-          <div>
-            <h2>AI 分析接口与生成自动化测试用例</h2>
-            <p style="font-size:12px;color:var(--muted);margin-top:3px;">结合当前请求参数与实测响应生成多维度用例草稿，勾选后可直接入库并批量回归</p>
-          </div>
-          <button type="button" class="api-icon-sm" aria-label="关闭弹窗" @click="aiModalOpen = false"><X :size="16" /></button>
-        </div>
-        <div class="wb-modal-body">
-          <ApiImportPanel
-            v-if="ready" mode="ai"
-            :library="library" :cases="workspace.cases" :source="aiSource" :source-location="aiLocation"
-            :observed-response="aiObserved" :environment-id="environmentId" :session-variables="sessionVars"
-            @open="openImport" @open-saved="selectCase" @analyze="analyzeImport"
-            @use-current="openAi()" @show-request="aiModalOpen = false"
-            @saved="rememberCases" @add-to-chain="addSaved" @record-run="remember" @refresh="refresh"
-          />
-        </div>
-        <div class="wb-modal-foot">
-          <button type="button" class="api-btn secondary" @click="aiModalOpen = false">关闭</button>
-        </div>
-      </div>
-    </div>
-
-    <!-- 环境与变量配置弹窗 -->
-    <div v-if="ready && envModalOpen" class="wb-modal-bg" @click.self="envModalOpen = false">
-      <div class="wb-modal" role="dialog" aria-modal="true" aria-label="环境与变量管理">
-        <div class="wb-modal-head">
-          <h2>测试环境与变量管理</h2>
-          <button type="button" class="api-icon-sm" aria-label="关闭弹窗" @click="envModalOpen = false"><X :size="16" /></button>
-        </div>
-        <div class="wb-modal-body">
-          <ApiLibraryPanel mode="environments" :library="library" @refresh="refresh" />
-        </div>
-        <div class="wb-modal-foot">
-          <button type="button" class="api-btn primary" @click="envModalOpen = false">完成</button>
-        </div>
-      </div>
-    </div>
-
-    <!-- 变量作用域抽屉 -->
-    <div v-if="varsDrawerOpen" class="wb-drawer-bg" @click.self="varsDrawerOpen = false">
-      <div class="wb-drawer" role="dialog" aria-modal="true" aria-label="变量作用域">
-        <div class="wb-modal-head">
-          <h2>变量作用域与解析优先级</h2>
-          <button type="button" class="api-icon-sm" aria-label="关闭抽屉" @click="varsDrawerOpen = false"><X :size="16" /></button>
-        </div>
-        <div class="wb-modal-body" style="flex:1;">
-          <div class="info-box indigo"><strong>优先级：</strong>请求内临时变量 > 会话提取变量 > 数据集变量 > 当前测试环境 > 工作区变量。</div>
-
-          <div>
-            <h3 style="margin-bottom:6px;">1. 会话提取变量（{{ sessionVarNames.length }} 项）</h3>
-            <table v-if="sessionVarNames.length" class="kv-table">
-              <thead><tr><th>变量名</th><th>当前值</th><th style="width:36px;"></th></tr></thead>
-              <tbody>
-                <tr v-for="(val, name) in sessionVars" :key="name">
-                  <td class="mono" style="font-weight:700;color:var(--accent-text);" v-text="'{{' + name + '}}'"></td>
-                  <td class="mono" style="word-break:break-all;">{{ String(val) }}</td>
-                  <td><button type="button" class="api-icon-sm" @click="removeSessionVar(String(name))"><X :size="13" /></button></td>
-                </tr>
-              </tbody>
-            </table>
-            <p v-else class="api-muted">暂无提取变量。在接口「后置提取」配置规则并发送后会自动写入。</p>
-          </div>
-
-          <div>
-            <h3 style="margin-bottom:6px;">2. 当前测试环境变量（{{ currentEnvironment?.name || '未绑定环境' }}）</h3>
-            <table v-if="currentEnvironment?.variables.length" class="kv-table">
-              <thead><tr><th>变量名</th><th>值</th><th style="width:65px;">类型</th></tr></thead>
-              <tbody>
-                <tr v-for="v in currentEnvironment.variables" :key="v.name">
-                  <td class="mono">{{ v.name }}</td>
-                  <td class="mono">{{ v.secret ? '••••' : String(v.value ?? '') }}</td>
-                  <td><span class="api-pill" :class="v.secret ? 'amber' : 'neutral'" style="font-size:10.5px;">{{ v.secret ? '密文' : '明文' }}</span></td>
-                </tr>
-              </tbody>
-            </table>
-            <p v-else class="api-muted">当前环境暂无变量，可点顶部「配置环境与变量」添加。</p>
-          </div>
-
-          <div>
-            <h3 style="margin-bottom:6px;">3. 工作区全局变量（{{ library.variables.length }} 项）</h3>
-            <table v-if="library.variables.length" class="kv-table">
-              <thead><tr><th>变量名</th><th>值</th><th style="width:65px;">类型</th></tr></thead>
-              <tbody>
-                <tr v-for="v in library.variables" :key="v.name">
-                  <td class="mono">{{ v.name }}</td>
-                  <td class="mono">{{ v.secret ? '••••' : String(v.value ?? '') }}</td>
-                  <td><span class="api-pill" :class="v.secret ? 'amber' : 'neutral'" style="font-size:10.5px;">{{ v.secret ? '密文' : '明文' }}</span></td>
-                </tr>
-              </tbody>
-            </table>
-            <p v-else class="api-muted">暂无工作区全局变量。</p>
-          </div>
-        </div>
-        <div class="wb-modal-foot">
-          <button type="button" class="api-btn secondary" :disabled="!sessionVarNames.length" @click="sessionVars = {}; pushToast('已清空会话提取变量', 'info')">清空提取变量</button>
-          <button type="button" class="api-btn primary" @click="varsDrawerOpen = false">关闭</button>
-        </div>
-      </div>
-    </div>
-
-    <!-- 右下角 Toast 提示 -->
     <div class="wb-toast-stack" aria-live="polite">
-      <div v-for="t in toasts" :key="t.id" class="wb-toast" :class="t.tone">
-        <span>{{ t.text }}</span>
-      </div>
+      <div v-for="item in toasts" :key="item.id" class="wb-toast" :class="item.tone">{{ item.text }}</div>
     </div>
   </section>
 </template>

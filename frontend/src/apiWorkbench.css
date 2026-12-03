@@ -341,10 +341,6 @@
   border-radius: 7px; background: var(--soft); font-size: 12px;
 }
 
-@media (max-width: 1100px) {
-  .api-split { grid-template-columns: 1fr; }
-  .tree-pane { position: static; min-height: auto; max-height: 360px; }
-}
 @media (max-width: 820px) {
   .api-two-columns, .api-ai-layout, .api-chain-layout { grid-template-columns: minmax(0, 1fr); }
   .api-chain-step-head { grid-template-columns: auto minmax(0, 1fr); }
