@@ -2,7 +2,7 @@
 import { computed, onMounted, reactive, ref, shallowRef } from 'vue'
 import { X } from '@lucide/vue'
 import { useApiConfirmation } from './apiConfirmation'
-import { apiRead, apiWrite, projectDatabasePath, type Collection, type ProjectDatabase, type ProjectDatabaseInput } from './apiWorkspace'
+import { apiRead, apiWrite, projectDatabasePath, projectDatabaseWaitMs, type Collection, type ProjectDatabase, type ProjectDatabaseInput } from './apiWorkspace'
 import { describeError } from './shared/session'
 import StatusMessage from './shared/StatusMessage.vue'
 
@@ -84,7 +84,7 @@ async function check(item?: ProjectDatabase) {
     username: form.username, password: form.password || undefined,
   }
   try {
-    const result = await apiWrite<{ connected: boolean; version: string }>(path() + '/test', 'POST', details, 30_000)
+    const result = await apiWrite<{ connected: boolean; version: string }>(path() + '/test', 'POST', details, projectDatabaseWaitMs.connection)
     const serverOnly = !item && editingId.value === null && !form.database_name.trim()
     notice.value = (item ? item.name + ' · ' : '') + (serverOnly ? '服务器连接成功' : '连接成功') + '（MySQL ' + result.version + '）'
   } catch (cause) {
@@ -123,7 +123,7 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="wb-modal-bg" @click.self="close" @keydown.esc.stop="close">
+  <div class="wb-modal-bg" @keydown.esc.stop="close">
     <section class="wb-modal md" role="dialog" aria-modal="true" aria-label="配置数据库">
       <header class="wb-modal-head">
         <div>

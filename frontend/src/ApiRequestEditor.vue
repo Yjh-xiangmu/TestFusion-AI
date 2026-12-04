@@ -5,7 +5,7 @@ import StatusMessage from './shared/StatusMessage.vue'
 import ApiSplitPane from './ApiSplitPane.vue'
 import ApiVariableMenu from './ApiVariableMenu.vue'
 import {
-  apiWrite, detectImportFormat, fieldPath, methods, parseRequestAddress, parseScalarInput, scopeLabels,
+  apiWrite, detectImportFormat, fieldPath, methods, parseRequestAddress, parseScalarInput, requestTimeoutMs, scopeLabels,
   type Assertion, type Auth, type BodyMode, type Collection, type DataRow, type Extraction,
   type Folder, type ImportDraft, type JsonValue, type Method, type Operator, type Pair,
   type PoolHeader, type PoolVariable, type Target, type VariableChoice, type WorkspaceRequest,
@@ -75,7 +75,7 @@ const method = ref<Method>('GET')
 const address = ref('')
 let committedAddress = ''
 let editorVersion = 0
-const timeoutMs = ref(5000)
+const timeoutMs = ref<number>(requestTimeoutMs.default)
 const query = ref<EditablePair[]>([])
 const headers = ref<EditablePair[]>([])
 const disabledInheritedHeaders = ref<string[]>([])
@@ -533,11 +533,15 @@ function prepareAssertions(): Assertion[] {
 
 function readRequest(): WorkspaceRequest {
   if (importing.value) throw new Error('正在识别粘贴的请求，请稍候。')
+  const timeout = Number(timeoutMs.value)
+  if (!Number.isSafeInteger(timeout) || timeout < requestTimeoutMs.minimum || timeout > requestTimeoutMs.maximum) {
+    throw new Error('请求超时时间须为 ' + requestTimeoutMs.minimum + ' 至 ' + requestTimeoutMs.maximum + ' 毫秒。')
+  }
   const input = applyAddress(address.value)
   if (input.notice) editorNotice.value = input.notice
   const mode = readOnlyMethod.value ? 'none' : bodyMode.value
   return {
-    target_id: targetId.value, origin: input.origin, method: method.value, path: input.path, timeout_ms: Number(timeoutMs.value),
+    target_id: targetId.value, origin: input.origin, method: method.value, path: input.path, timeout_ms: timeout,
     query: query.value.filter(item => item.name.trim()).map(item => ({ ...item, name: item.name.trim() })),
     headers: headers.value.filter(item => item.name.trim()).map(item => ({ ...item, name: item.name.trim() })),
     disabled_inherited_headers: [...disabledInheritedHeaders.value],
@@ -580,7 +584,7 @@ function loadRequest(request: WorkspaceRequest) {
   targetId.value = request.target_id
   method.value = request.method
   address.value = committedAddress = (request.origin ?? '') + request.path
-  timeoutMs.value = request.timeout_ms ?? 5000
+  timeoutMs.value = request.timeout_ms ?? requestTimeoutMs.default
   query.value = request.query.map(item => ({ ...item, enabled: item.enabled ?? true }))
   headers.value = request.headers.map(item => ({ ...item, enabled: item.enabled ?? true }))
   disabledInheritedHeaders.value = [...(request.disabled_inherited_headers ?? [])]
@@ -674,7 +678,8 @@ defineExpose({ readRequest, readVariables })
                 </select>
               </label>
               <label class="field">超时时间（毫秒）
-                <input v-model.number="timeoutMs" class="input sm" type="number" min="250" max="30000" step="1" :disabled="busy">
+                <input v-model.number="timeoutMs" class="input sm" type="number" :min="requestTimeoutMs.minimum"
+                  :max="requestTimeoutMs.maximum" step="1" :disabled="busy">
               </label>
               <label v-if="targets.length" class="field">授权目标
                 <select class="select sm" :value="targetId" :disabled="busy" @change="useTarget(($event.target as HTMLSelectElement).value)">

@@ -14,6 +14,8 @@ from .schemas import InputSchema
 
 DEMO_TARGET = "local-demo"
 DRAFT_TARGET = "unconfigured"
+DEFAULT_HTTP_REQUEST_TIMEOUT_MS = 30_000
+MAX_HTTP_REQUEST_TIMEOUT_MS = 120_000
 VARIABLE_NAME = r"^[A-Za-z_][A-Za-z0-9_]{0,31}$"
 WorkspaceId = Annotated[int, Field(strict=True, ge=1, le=2**53 - 1)]
 WorkspaceName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
@@ -175,7 +177,7 @@ class WorkspaceRequest(InputSchema):
     raw_body: str = Field(default='', max_length=12_000, repr=False)
     raw_content_type: Literal['text/plain', 'application/xml', 'application/octet-stream', 'application/json'] = 'text/plain'
     pre_script: str = Field(default='', max_length=4096, repr=False)
-    timeout_ms: int = Field(default=5000, strict=True, ge=250, le=30_000)
+    timeout_ms: int = Field(default=DEFAULT_HTTP_REQUEST_TIMEOUT_MS, strict=True, ge=250, le=MAX_HTTP_REQUEST_TIMEOUT_MS)
     assertions: list[AssertionInput] = Field(default_factory=list, max_length=16)
     extract: list[Extraction] = Field(default_factory=list, max_length=12)
 

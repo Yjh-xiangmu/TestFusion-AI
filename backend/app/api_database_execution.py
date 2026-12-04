@@ -15,6 +15,7 @@ from time import monotonic
 
 import pymysql
 from pymysql.connections import Connection
+from pymysql.constants import CLIENT
 from pymysql.cursors import SSCursor
 
 from .api import ApiError
@@ -26,15 +27,33 @@ MAX_RESULT_ROWS = 200
 MAX_RESULT_CHARS = 512_000
 MAX_CELL_CHARS = 8_192
 MAX_SQL_CHARS = 32_000
+DB_CONNECT_TIMEOUT_SECONDS = 15
+DB_READ_TIMEOUT_SECONDS = 30
+DB_WRITE_TIMEOUT_SECONDS = 30
 SYSTEM_SCHEMAS = frozenset({"mysql", "information_schema", "performance_schema", "sys"})
 SQL_MODE_QUERY = "SELECT @@SESSION.sql_mode"
 READ_ONLY_SESSION = "SET SESSION TRANSACTION READ ONLY"
+CURRENT_SCHEMA = """(
+    CAST(TABLE_SCHEMA AS BINARY) = CAST(DATABASE() AS BINARY)
+    OR (@@lower_case_table_names <> 0 AND CAST(LOWER(TABLE_SCHEMA) AS BINARY) = CAST(LOWER(DATABASE()) AS BINARY))
+)"""
 TABLE_COLUMNS_QUERY = """
-SELECT TABLE_NAME, COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLUMN_KEY
+SELECT TABLE_NAME, COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLUMN_KEY{comment_column}
 FROM INFORMATION_SCHEMA.COLUMNS
-WHERE CAST(TABLE_SCHEMA AS BINARY) = CAST(DATABASE() AS BINARY)
-   OR (@@lower_case_table_names <> 0 AND CAST(LOWER(TABLE_SCHEMA) AS BINARY) = CAST(LOWER(DATABASE()) AS BINARY))
+WHERE {schema}
 ORDER BY TABLE_NAME, ORDINAL_POSITION
+"""
+TABLE_COMMENTS_QUERY = f"""
+SELECT TABLE_NAME, TABLE_COMMENT
+FROM INFORMATION_SCHEMA.TABLES
+WHERE {CURRENT_SCHEMA}
+"""
+REFERENCED_SCHEMA = CURRENT_SCHEMA.replace("TABLE_SCHEMA", "REFERENCED_TABLE_SCHEMA")
+FOREIGN_KEYS_QUERY = f"""
+SELECT TABLE_NAME, CONSTRAINT_NAME, COLUMN_NAME, REFERENCED_TABLE_NAME, REFERENCED_COLUMN_NAME
+FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE
+WHERE {CURRENT_SCHEMA} AND {REFERENCED_SCHEMA} AND REFERENCED_COLUMN_NAME IS NOT NULL
+ORDER BY TABLE_NAME, CONSTRAINT_NAME, ORDINAL_POSITION
 """
 logger = logging.getLogger("testfusion.project_database")
 external_slots = BoundedSemaphore(4)
@@ -96,15 +115,15 @@ def _is_local(host: str, addresses: list[Address]) -> bool:
     return host.casefold().rstrip(".") == "localhost" or any(ip.is_loopback for ip in addresses)
 
 
-def _check_platform_target(target: ProjectDatabaseTarget, addresses: list[Address] | None) -> None:
-    if target.database_name is None:
-        return
+def _check_platform_target(
+    target: ProjectDatabaseTarget, addresses: list[Address] | None, *, whole_instance: bool = False,
+) -> None:
     settings = get_settings()
-    name = target.database_name.casefold()
+    name = (target.database_name or "").casefold()
     protected = name in {settings.db_name.casefold(), "testfusion_ai"} or name.startswith("testfusion_ai_")
-    if not protected or target.port != settings.db_port:
+    if not (protected or whole_instance) or target.port != settings.db_port:
         return
-    error = ApiError(403, "PROJECT_DB_PLATFORM_TARGET", "不允许连接平台自身数据库。")
+    error = platform_instance_error() if whole_instance else ApiError(403, "PROJECT_DB_PLATFORM_TARGET", "不允许连接平台自身数据库。")
     platform_host = normalize_host(settings.db_host)
     if target.host == platform_host:
         raise error
@@ -120,7 +139,11 @@ def _check_platform_target(target: ProjectDatabaseTarget, addresses: list[Addres
             raise error
 
 
-def validate_target(target: ProjectDatabaseTarget, *, resolve: bool = False) -> list[Address]:
+def platform_instance_error() -> ApiError:
+    return ApiError(403, "PROJECT_DB_PLATFORM_INSTANCE", "原生 SQL 需要连接与 TestFusion 平台数据库分开的 MySQL 实例。")
+
+
+def validate_target(target: ProjectDatabaseTarget, *, resolve: bool = False, native_sql: bool = False) -> list[Address]:
     """Validate saves and check the resolved address again before each external connection."""
     settings = get_settings()
     if target.database_name is not None and target.database_name.casefold() in SYSTEM_SCHEMAS:
@@ -131,7 +154,7 @@ def validate_target(target: ProjectDatabaseTarget, *, resolve: bool = False) -> 
         if (permitted or settings.app_env == "production") and endpoint not in permitted:
             raise ApiError(403, "PROJECT_DB_TARGET_DENIED", "此 MySQL 地址未加入平台的授权数据库地址。")
     addresses = resolve_host(target.host, target.port) if resolve else None
-    _check_platform_target(target, addresses)
+    _check_platform_target(target, addresses, whole_instance=native_sql)
     if resolve:
         if not addresses or any(
             ip.is_unspecified or ip.is_multicast or ip.is_link_local or (ip.is_reserved and not ip.is_loopback)
@@ -141,15 +164,22 @@ def validate_target(target: ProjectDatabaseTarget, *, resolve: bool = False) -> 
     return addresses or []
 
 
-def _database_error(exc: Exception, credentials: ProjectDatabaseCredentials) -> ApiError:
+def external_database_error(exc: Exception, credentials: ProjectDatabaseCredentials, *, connecting: bool = False) -> ApiError:
     code = exc.args[0] if exc.args and isinstance(exc.args[0], int) else None
     if code in {1044, 1045, 1130, 1142, 1143, 1227, 1698}:
         return ApiError(422, "PROJECT_DB_ACCESS_DENIED", f"MySQL 拒绝访问（{code}），请检查用户名、密码及数据库账号权限。")
     if code == 1049:
         return ApiError(422, "PROJECT_DB_UNKNOWN_SCHEMA", "MySQL 找不到指定的数据库（1049）。")
-    timeout = isinstance(exc, TimeoutError) or code in {2003, 2013} and "timed out" in str(exc).lower()
+    original = getattr(exc, "original_exception", None)
+    timeout = (
+        isinstance(exc, TimeoutError) or isinstance(original, TimeoutError)
+        or code in {2003, 2013} and "timed out" in str(exc).lower()
+    )
     if code in {1205, 1317, 1969, 3024} or timeout:
-        return ApiError(504, "PROJECT_DB_TIMEOUT", "外部 MySQL 操作超时。")
+        message = "连接外部 MySQL 超时，请检查主机、端口和网络。"
+        if not connecting:
+            message = "等待外部 MySQL 响应超时。"
+        return ApiError(504, "PROJECT_DB_TIMEOUT", message)
     if code in {2002, 2003, 2005, 2006, 2012, 2013, 2055} or isinstance(exc, OSError):
         return ApiError(502, "PROJECT_DB_UNREACHABLE", "无法连接外部 MySQL 或连接已中断，请检查主机、端口和服务状态。")
     if code in {1251, 2026, 2059, 2061}:
@@ -165,20 +195,28 @@ def _database_error(exc: Exception, credentials: ProjectDatabaseCredentials) -> 
 
 
 @contextmanager
-def external_connection(credentials: ProjectDatabaseCredentials) -> Iterator[Connection]:
+def external_connection(
+    credentials: ProjectDatabaseCredentials, *, native_sql: bool = False,
+) -> Iterator[Connection]:
     if not external_slots.acquire(blocking=False):
         raise ApiError(429, "PROJECT_DB_BUSY", "当前外部数据库操作较多，请稍后重试。")
     connection = None
     try:
         target = credentials.target
-        addresses = validate_target(target, resolve=True)
+        addresses = validate_target(target, resolve=True, native_sql=native_sql)
+        connect_deadline = monotonic() + DB_CONNECT_TIMEOUT_SECONDS
         for index, address in enumerate(addresses):
+            remaining = connect_deadline - monotonic()
+            if remaining <= 0:
+                raise TimeoutError
             try:
                 connection = pymysql.connect(
                     host=str(address), port=target.port, database=target.database_name,
                     user=credentials.username, password=credentials.password.encode("utf-8"),
                     charset="utf8mb4", collation="utf8mb4_general_ci",
-                    connect_timeout=5, read_timeout=10, write_timeout=10, autocommit=False,
+                    connect_timeout=remaining, read_timeout=DB_READ_TIMEOUT_SECONDS,
+                    write_timeout=DB_WRITE_TIMEOUT_SECONDS, autocommit=native_sql,
+                    client_flag=CLIENT.MULTI_STATEMENTS if native_sql else 0,
                     local_infile=False,
                 )
                 break
@@ -189,7 +227,7 @@ def external_connection(credentials: ProjectDatabaseCredentials) -> Iterator[Con
     except ApiError:
         raise
     except Exception as exc:
-        raise _database_error(exc, credentials) from None
+        raise external_database_error(exc, credentials, connecting=connection is None) from None
     finally:
         if connection is not None:
             with suppress(pymysql.MySQLError, OSError):
@@ -204,15 +242,54 @@ def test_project_connection(credentials: ProjectDatabaseCredentials) -> str:
 
 
 def inspect_project_tables(credentials: ProjectDatabaseCredentials) -> list[dict]:
-    tables: dict[str, list[dict[str, str | bool]]] = {}
+    return project_database_schema(credentials)[1]
+
+
+def _read_schema_columns(cursor: SSCursor, *, include_comments: bool = False) -> dict[str, list[dict]]:
+    selection = ", COLUMN_COMMENT" if include_comments else ""
+    cursor.execute(TABLE_COLUMNS_QUERY.format(comment_column=selection, schema=CURRENT_SCHEMA))
+    tables: dict[str, list[dict]] = {}
+    for table, column, kind, nullable, key, *comment in cursor:
+        field = {"name": column, "type": kind, "nullable": nullable == "YES", "key": key}
+        if comment and comment[0]:
+            field["comment"] = comment[0][:1000]
+        tables.setdefault(table, []).append(field)
+    return tables
+
+
+def project_database_schema(credentials: ProjectDatabaseCredentials) -> tuple[str, list[dict]]:
     with external_connection(credentials) as connection, connection.cursor(SSCursor) as cursor:
         cursor.execute(READ_ONLY_SESSION)
-        cursor.execute(TABLE_COLUMNS_QUERY)
-        for table, column, kind, nullable, key in cursor:
-            tables.setdefault(table, []).append({
-                "name": column, "type": kind, "nullable": nullable == "YES", "key": key,
-            })
-    return [{"name": name, "columns": columns} for name, columns in tables.items()]
+        tables = _read_schema_columns(cursor)
+        version = connection.get_server_info()
+    return version, [{"name": name, "columns": columns} for name, columns in tables.items()]
+
+
+def project_database_knowledge_schema(credentials: ProjectDatabaseCredentials) -> dict:
+    """Read structure and existing documentation from the selected schema."""
+    with external_connection(credentials) as connection, connection.cursor(SSCursor) as cursor:
+        cursor.execute(READ_ONLY_SESSION)
+        columns = _read_schema_columns(cursor, include_comments=True)
+        cursor.execute(TABLE_COMMENTS_QUERY)
+        comments = {table: note[:1000] for table, note in cursor if note and table in columns}
+        cursor.execute(FOREIGN_KEYS_QUERY)
+        foreign_keys: dict[tuple[str, str, str], list[dict]] = {}
+        for table, constraint, column, other, referenced in cursor:
+            foreign_keys.setdefault((table, constraint, other), []).append({"from_column": column, "to_column": referenced})
+        version = connection.get_server_info()
+    visible = {table: {column["name"] for column in fields} for table, fields in columns.items()}
+    return {
+        "mysql_version": version,
+        "tables": [{"name": name, "columns": fields, "comment": comments.get(name, "")} for name, fields in columns.items()],
+        "foreign_keys": [
+            {"from_table": table, "to_table": other, "columns": pairs, "name": constraint, "source": "foreign_key"}
+            for (table, constraint, other), pairs in foreign_keys.items()
+            if all(
+                pair["from_column"] in visible.get(table, ()) and pair["to_column"] in visible.get(other, ())
+                for pair in pairs
+            )
+        ],
+    }
 
 
 def display_value(value):

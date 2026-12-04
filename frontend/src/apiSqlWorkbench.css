@@ -1,0 +1,171 @@
+.api-workbench .wb-sql-window {
+  position: fixed; z-index: 72; display: flex; flex-direction: column; overflow: hidden;
+  background: var(--surface); color: var(--text); border: 1px solid var(--border-strong); border-radius: 13px;
+  box-shadow: var(--shadow-lg); min-width: 0; min-height: 0;
+}
+.api-workbench .wb-sql-window.maximized { inset: 10px !important; width: auto !important; height: auto !important; }
+.api-workbench .wb-sql-window.moving { user-select: none; }
+.api-workbench .wb-sql-window:focus { outline: none; }
+.api-workbench .wb-sql-titlebar {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; flex: 0 0 50px;
+  padding: 0 12px; background: var(--soft); border-bottom: 1px solid var(--border); cursor: grab; touch-action: none;
+}
+.api-workbench .wb-sql-window.moving .wb-sql-titlebar { cursor: grabbing; }
+.api-workbench .wb-sql-title { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.api-workbench .wb-sql-title > div { min-width: 0; }
+.api-workbench .wb-sql-title h2 { margin: 0; font-size: 14px; font-weight: 740; }
+.api-workbench .wb-sql-title div > span { color: var(--text-3); display: block; font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.api-workbench .wb-sql-title-icon { width: 30px; height: 30px; display: grid; place-items: center; flex: 0 0 30px; background: var(--primary-soft); border-radius: 7px; color: var(--primary); }
+.api-workbench .wb-sql-window-actions { display: flex; align-items: center; gap: 2px; flex-shrink: 0; }
+.api-workbench .wb-sql-window-actions .icon-btn { width: 27px; height: 27px; }
+.api-workbench .wb-sql-resize { display: block; position: absolute; z-index: 3; touch-action: none; padding: 0; border: 0; background: transparent; }
+.api-workbench .wb-sql-resize-right { top: 48px; right: 0; bottom: 16px; width: 6px; cursor: ew-resize; }
+.api-workbench .wb-sql-resize-bottom { bottom: 0; left: 10px; right: 16px; height: 6px; cursor: ns-resize; }
+.api-workbench .wb-sql-resize-corner { bottom: 0; right: 0; width: 17px; height: 17px; cursor: nwse-resize; color: var(--text-3); }
+.api-workbench .wb-sql-resize-corner::after { content: ''; display: block; width: 8px; height: 8px; margin: 3px 0 0 5px; border-right: 1px solid; border-bottom: 1px solid; border-radius: 0 0 2px 0; }
+.api-workbench .wb-sql-window-dock { position: fixed; bottom: 18px; right: 18px; z-index: 72; box-shadow: var(--shadow-lg); max-width: calc(100vw - 36px); }
+.api-workbench .wb-sql-window-dock > span { overflow: hidden; text-overflow: ellipsis; color: var(--text-3); }
+.api-workbench .wb-sql-window-content { flex: 1; display: flex; min-width: 0; min-height: 0; container: sql-window / inline-size; }
+.api-workbench .wb-sql-console { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; }
+.api-workbench .wb-sql-connection-bar {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 7px 12px; border-bottom: 1px solid var(--border);
+}
+.api-workbench .wb-sql-inline-field { display: inline-flex; align-items: center; gap: 7px; min-width: 0; color: var(--text-2); font-size: 12px; }
+.api-workbench .wb-sql-inline-field .select { width: min(255px, 40vw); }
+.api-workbench .wb-sql-ai-toggle { margin-left: auto; }
+.api-workbench .wb-sql-empty { display: grid; align-content: start; gap: 10px; padding: 18px; color: var(--text-3); }
+.api-workbench .wb-sql-content { position: relative; flex: 1; display: grid; grid-template-columns: minmax(140px, 176px) minmax(0, 1fr); min-height: 0; }
+.api-workbench .wb-sql-content:has(.wb-sql-ai) { grid-template-columns: minmax(140px, 176px) minmax(0, 1fr) minmax(235px, 272px); }
+.api-workbench .wb-sql-sidebar { display: flex; flex-direction: column; min-height: 0; min-width: 0; gap: 6px; padding: 9px 7px; background: var(--soft); border-right: 1px solid var(--border); }
+.api-workbench .wb-sql-sidebar-head { padding: 0 3px; display: flex; align-items: center; justify-content: space-between; gap: 5px; }
+.api-workbench .wb-sql-sidebar-head > span { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; }
+.api-workbench .wb-sql-sidebar-head svg, .api-workbench .wb-sql-table-node svg { flex-shrink: 0; color: var(--text-3); }
+.api-workbench .wb-sql-tree-search { position: relative; display: flex; width: 100%; }
+.api-workbench .wb-sql-tree-search svg { position: absolute; top: 7px; left: 7px; color: var(--text-3); pointer-events: none; }
+.api-workbench .wb-sql-tree-search .input { width: 100%; padding-left: 25px; }
+.api-workbench .wb-sql-table-tree { overflow: auto; min-height: 0; display: grid; align-content: start; gap: 2px; }
+.api-workbench .wb-sql-table-node {
+  background: transparent; border: 0; border-radius: 6px; display: flex; align-items: center; gap: 6px;
+  min-width: 0; min-height: 29px; padding: 3px 7px; text-align: start; color: var(--text-2); cursor: pointer;
+}
+.api-workbench .wb-sql-table-node span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.api-workbench .wb-sql-table-node:hover, .api-workbench .wb-sql-history-row:hover { background: var(--hover); }
+.api-workbench .wb-sql-table-node[aria-pressed="true"] { background: var(--primary-soft); color: var(--primary); font-weight: 650; }
+.api-workbench .wb-sql-table-node[aria-pressed="true"] svg { color: var(--primary); }
+.api-workbench .wb-sql-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--surface); }
+.api-workbench .wb-sql-documents, .api-workbench .wb-sql-document-scroll { display: flex; align-items: stretch; min-width: 0; }
+.api-workbench .wb-sql-documents { flex-shrink: 0; align-items: center; padding: 0 5px; background: var(--soft); border-bottom: 1px solid var(--border); }
+.api-workbench .wb-sql-document-scroll { overflow-x: auto; scrollbar-width: thin; }
+.api-workbench .wb-sql-document { min-width: 0; flex: 0 0 auto; display: flex; align-items: center; border: 1px solid transparent; border-top: 2px solid transparent; padding: 0 3px 0 0; }
+.api-workbench .wb-sql-document.current { border-color: var(--border); border-top-color: var(--primary); border-bottom-color: var(--surface); background: var(--surface); }
+.api-workbench .wb-sql-document-name { display: inline-flex; align-items: center; gap: 6px; min-height: 31px; padding: 0 6px 0 8px; border: 0; background: transparent; color: var(--text-2); font-size: 12px; cursor: pointer; }
+.api-workbench .wb-sql-document-name > span:last-child { max-width: 184px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.api-workbench .wb-sql-document-code { font-size: 10.5px; font-weight: 750; color: var(--primary); }
+.api-workbench .wb-sql-query, .api-workbench .wb-sql-table-view { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.api-workbench .wb-sql-query-actions, .api-workbench .wb-sql-table-bar, .api-workbench .wb-sql-filter, .api-workbench .wb-sql-pagination {
+  flex: 0 0 auto; display: flex; flex-wrap: wrap; align-items: center; gap: 7px; padding: 6px 9px; border-bottom: 1px solid var(--border);
+}
+.api-workbench .wb-sql-query-split { flex: 1; min-height: 0; display: grid; grid-template-rows: minmax(85px, 1fr) minmax(120px, 1.12fr); }
+.api-workbench .wb-sql-editor-frame { display: flex; min-width: 0; min-height: 0; background: var(--surface); }
+.api-workbench .wb-sql-line-numbers, .api-workbench .wb-sql-native-editor {
+  margin: 0; border: 0; font-size: 12.5px; line-height: 21px; padding: 9px; tab-size: 2; font-variant-ligatures: none;
+}
+.api-workbench .wb-sql-line-numbers { width: 43px; flex: 0 0 43px; text-align: right; color: var(--text-3); background: var(--soft); border-right: 1px solid var(--border); overflow: hidden; user-select: none; }
+.api-workbench .wb-sql-native-editor { flex: 1; width: 100%; min-width: 0; min-height: 0; resize: none; color: var(--text); background: var(--surface); }
+.api-workbench .wb-sql-native-editor:focus { outline: none; box-shadow: inset 0 0 0 1px var(--primary-line); }
+.api-workbench .wb-sql-outcome { display: flex; flex-direction: column; min-width: 0; min-height: 0; border-top: 1px solid var(--border-strong); }
+.api-workbench .wb-sql-panes { display: flex; flex: 0 0 auto; align-items: center; min-width: 0; overflow-x: auto; scrollbar-width: thin; background: var(--soft); border-bottom: 1px solid var(--border); }
+.api-workbench .wb-sql-panes button { display: inline-flex; flex: 0 0 auto; align-items: center; gap: 5px; min-height: 31px; padding: 0 9px; border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--text-3); font-size: 12px; cursor: pointer; }
+.api-workbench .wb-sql-panes button[aria-pressed="true"] { color: var(--primary); border-bottom-color: var(--primary); background: var(--surface); }
+.api-workbench .wb-sql-panes button > span { font-size: 11px; color: var(--text-3); }
+.api-workbench .wb-sql-duration { padding: 0 8px; margin-left: auto; color: var(--text-3); white-space: nowrap; font-size: 11px; }
+.api-workbench .wb-sql-pane { min-height: 0; overflow: auto; padding: 7px 9px; }
+.api-workbench .wb-sql-result { min-height: 0; flex: 1; display: flex; flex-direction: column; }
+.api-workbench .wb-sql-grid-scroll { min-height: 0; min-width: 0; overflow: auto; flex: 1 1 auto; }
+.api-workbench .wb-sql-data-grid { font-size: 12px; }
+.api-workbench .wb-sql-data-grid thead th { position: sticky; top: 0; white-space: nowrap; background: var(--soft); z-index: 1; }
+.api-workbench .wb-sql-data-grid :is(th,td) { padding: 6px 9px; border-right: 1px solid var(--border); }
+.api-workbench .wb-sql-data-grid tbody tr:nth-child(even) { background: var(--soft); }
+.api-workbench .wb-sql-data-grid td { min-width: 75px; max-width: 340px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.api-workbench .wb-sql-data-grid .wb-sql-row-number { width: 1%; min-width: 35px; text-align: right; font-weight: 450; color: var(--text-3); }
+.api-workbench .wb-sql-null, .api-workbench .wb-sql-empty-cell { color: var(--text-3); }
+.api-workbench .wb-sql-statusline { padding: 5px 10px; margin: 0; font-size: 11.5px; color: var(--text-3); }
+.api-workbench .wb-sql-muted { color: var(--text-3); font-size: 11.5px; }
+.api-workbench .wb-sql-history-row, .api-workbench .wb-sql-message {
+  display: grid; grid-template-columns: max-content minmax(0, 1fr) max-content max-content; align-items: center; width: 100%; gap: 7px;
+  padding: 7px 4px; border: 0; border-bottom: 1px solid var(--border); color: var(--text-2); background: transparent; font-size: 12px;
+}
+.api-workbench .wb-sql-history-row { grid-template-columns: minmax(0, 1fr) max-content minmax(0, 1.15fr) max-content; text-align: start; cursor: pointer; }
+.api-workbench .wb-sql-message > span:last-child { grid-column: 4; color: var(--text-3); white-space: nowrap; }
+.api-workbench .wb-sql-message.error { color: var(--err-fg); }
+.api-workbench .wb-sql-message.notice { color: var(--warn-fg); }
+.api-workbench .wb-sql-pagination { border-bottom: 0; border-top: 1px solid var(--border); justify-content: flex-end; font-size: 12px; color: var(--text-3); }
+.api-workbench .wb-sql-pagination > span { margin-right: auto; }
+.api-workbench .wb-sql-filter .input { flex: 1 1 100px; min-width: 100px; }
+.api-workbench .wb-sql-ai { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--surface); border-left: 1px solid var(--border); }
+.api-workbench .wb-sql-ai-title { display: flex; align-items: center; gap: 7px; padding: 6px 8px; min-height: 34px; border-bottom: 1px solid var(--border); color: var(--flow-fg); background: var(--flow-bg); font-size: 12.5px; }
+.api-workbench .wb-sql-ai-title .icon-btn { margin-left: auto; }
+.api-workbench .wb-sql-ai-body { display: grid; align-content: start; gap: 9px; padding: 10px; overflow: auto; }
+.api-workbench .wb-sql-schema-label { color: var(--text-3); font-size: 11.5px; overflow-wrap: anywhere; }
+.api-workbench .wb-sql-ai-draft { display: grid; gap: 8px; border-top: 1px solid var(--border); padding-top: 8px; font-size: 12px; }
+.api-workbench .wb-sql-ai-context { border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; }
+.api-workbench .wb-sql-ai-context summary { cursor: pointer; color: var(--text-2); }
+.api-workbench .wb-sql-ai-context p { margin-top: 5px; overflow-wrap: anywhere; }
+.api-workbench .wb-sql-ai-context ul { margin: 6px 0 0; padding-inline-start: 17px; }
+.api-workbench .wb-sql-ai-context li { margin-block: 3px; overflow-wrap: anywhere; }
+.api-workbench .wb-sql-ai-context li span { margin-inline-start: 6px; color: var(--text-3); }
+
+.api-workbench .wb-sql-knowledge-modal { width: min(1000px, 100%); }
+.api-workbench .wb-sql-knowledge-body { min-height: min(470px, 54vh); }
+.api-workbench .wb-sql-knowledge-tabs { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.api-workbench .wb-sql-knowledge-tabs .segmented button { display: inline-flex; align-items: center; gap: 5px; }
+.api-workbench .wb-sql-knowledge-layout { display: grid; grid-template-columns: minmax(135px, 194px) minmax(0, 1fr); gap: 12px; }
+.api-workbench .wb-sql-knowledge-sidebar {
+  border: 1px solid var(--border); border-radius: 8px; padding: 7px; background: var(--soft);
+  grid-template-rows: auto minmax(0, 1fr); max-height: 54vh;
+}
+.api-workbench .wb-sql-knowledge-detail { min-width: 0; }
+.api-workbench .wb-sql-knowledge-detail h3 { font-size: 14px; overflow-wrap: anywhere; }
+.api-workbench .wb-sql-knowledge-field-list { justify-content: space-between; }
+.api-workbench .wb-sql-knowledge-field { border: 1px solid var(--border); border-radius: 7px; }
+.api-workbench .wb-sql-knowledge-field summary { cursor: pointer; padding: 7px 9px; overflow-wrap: anywhere; }
+.api-workbench .wb-sql-knowledge-field summary span { margin-inline-end: 7px; }
+.api-workbench .wb-sql-knowledge-field[open] summary { border-bottom: 1px solid var(--border); background: var(--soft); }
+.api-workbench .wb-sql-knowledge-field > .wb-sql-knowledge-detail { padding: 8px; }
+.api-workbench .wb-sql-knowledge-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; align-items: start; }
+.api-workbench .wb-sql-knowledge-match { grid-template-columns: repeat(2, minmax(0, 1fr)) auto; align-items: end; }
+.api-workbench .wb-sql-knowledge-relation {
+  display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px;
+  border: 1px solid var(--border); padding: 7px 9px; border-radius: 7px;
+}
+.api-workbench .wb-sql-knowledge-relation > span { min-width: 0; overflow-wrap: anywhere; }
+.api-workbench .wb-sql-knowledge-relation small { display: block; }
+.api-workbench .wb-sql-knowledge-relation-editor { padding: 8px; background: var(--soft); border: 1px solid var(--border); border-radius: 7px; }
+.api-workbench .wb-sql-knowledge-import-heading { flex-wrap: wrap; gap: 8px; }
+.api-workbench .wb-sql-knowledge-import-heading .input { flex: 1 1 170px; }
+.api-workbench .wb-sql-knowledge-import-item { border: 1px solid var(--border); border-radius: 7px; padding: 8px 10px; overflow-wrap: anywhere; }
+.api-workbench .wb-sql-knowledge-import-item summary { cursor: pointer; }
+.api-workbench .wb-sql-knowledge-import-item dl { display: grid; grid-template-columns: minmax(100px, 1fr) minmax(0, 3fr); gap: 4px 10px; }
+.api-workbench .wb-sql-knowledge-import-item dd { margin: 0; }
+.api-workbench .wb-sql-knowledge-import-item :is(dl, ul) { margin-block: 6px 0; }
+.api-workbench .wb-sql-knowledge-import-item ul { padding-inline-start: 20px; }
+.api-workbench .wb-sql-knowledge-import-choice { min-width: 0; display: flex; align-items: flex-start; gap: 8px; }
+.api-workbench .wb-sql-knowledge-import-choice input { flex: none; margin-block-start: 3px; }
+@media (max-width: 620px) {
+  .api-workbench .wb-sql-knowledge-layout { grid-template-columns: minmax(0, 1fr); }
+  .api-workbench .wb-sql-knowledge-sidebar { max-height: 138px; }
+  .api-workbench .wb-sql-knowledge-import .wb-sql-knowledge-pair { grid-template-columns: minmax(0, 1fr); }
+}
+@container sql-window (max-width: 830px) {
+  .api-workbench .wb-sql-content:has(.wb-sql-ai) { grid-template-columns: minmax(140px, 160px) minmax(0, 1fr); }
+  .api-workbench .wb-sql-ai { position: absolute; inset: 0 0 0 auto; width: min(300px, 95%); z-index: 2; box-shadow: var(--shadow-lg); }
+}
+@container sql-window (max-width: 530px) {
+  .api-workbench .wb-sql-content, .api-workbench .wb-sql-content:has(.wb-sql-ai) { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+  .api-workbench .wb-sql-sidebar { flex-flow: row wrap; padding: 4px; gap: 4px; border-right: 0; border-bottom: 1px solid var(--border); }
+  .api-workbench .wb-sql-tree-search { flex: 1 1 110px; }
+  .api-workbench .wb-sql-table-tree { flex: 1 0 100%; display: flex; }
+  .api-workbench .wb-sql-table-node { min-width: max-content; }
+  .api-workbench .wb-sql-connection-bar { padding: 5px 7px; }
+  .api-workbench .wb-sql-ai-toggle { margin-left: 0; }
+}

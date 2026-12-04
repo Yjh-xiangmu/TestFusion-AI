@@ -10,7 +10,7 @@ from sqlalchemy import URL
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-SCHEMA_REVISION = "0008_api_project_databases"
+SCHEMA_REVISION = "0010_api_sql_knowledge"
 DEFAULT_ORIGINS = "http://127.0.0.1:5173,http://127.0.0.1:5174"
 DEMO_RESPONSE_HEADER = "X-TestFusion-Demo"
 DEMO_RESPONSE_MARKER = "local-items-v1"

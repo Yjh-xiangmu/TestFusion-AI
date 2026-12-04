@@ -2,6 +2,7 @@ from datetime import datetime
 from typing import Any
 
 from sqlalchemy import BigInteger, Boolean, DateTime, ForeignKey, Index, Integer, JSON, LargeBinary, String, Text, UniqueConstraint
+from sqlalchemy.dialects.mysql import MEDIUMBLOB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from .db import Base, utc_now
@@ -44,6 +45,32 @@ class ApiProjectDatabase(Base):
     encrypted_password: Mapped[str] = mapped_column(Text)
     description: Mapped[str] = mapped_column(String(200), server_default='')
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now, onupdate=utc_now)
+
+
+class ApiProjectDatabaseRun(Base):
+    __tablename__ = 'api_project_database_runs'
+    __table_args__ = (Index('ix_api_db_runs_connection_id', 'database_id', 'id'),)
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    database_id: Mapped[int] = mapped_column(BigInteger, ForeignKey('api_project_databases.id', ondelete='CASCADE'))
+    status: Mapped[str] = mapped_column(String(12))
+    mode: Mapped[str] = mapped_column(String(12))
+    result_count: Mapped[int] = mapped_column(Integer)
+    duration_ms: Mapped[int] = mapped_column(Integer)
+    encrypted_snapshot: Mapped[bytes] = mapped_column(LargeBinary().with_variant(MEDIUMBLOB(), 'mysql'))
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
+
+
+class ApiProjectDatabaseKnowledge(Base):
+    __tablename__ = 'api_project_database_knowledge'
+
+    database_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey('api_project_databases.id', ondelete='CASCADE'), primary_key=True,
+    )
+    scope_key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    revision: Mapped[int] = mapped_column(Integer)
+    content: Mapped[dict[str, Any]] = mapped_column(JSON)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now, onupdate=utc_now)
 
 

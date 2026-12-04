@@ -29,6 +29,17 @@ TARGET = {
 }
 
 
+def test_request_timeout_defaults_and_custom_limit():
+    request = {'target_id': 'unconfigured', 'method': 'GET', 'path': '/items/1'}
+    assert WorkspaceRequest.model_validate(request).timeout_ms == 30_000
+    debug = api_workspace.DebugInput(request={**request, 'timeout_ms': 120_000})
+    assert debug.request.timeout_ms == debug.timeout_ms == 120_000
+    assert WorkspaceRequest.model_validate({**request, 'timeout_ms': 5000}).timeout_ms == 5000
+    with pytest.raises(ValidationError):
+        WorkspaceRequest.model_validate({**request, 'timeout_ms': 120_001})
+    assert BatchInput(name='慢接口回归', case_ids=[1]).timeout_seconds == 300
+
+
 def test_chrome_clipboard_populates_fields_and_discards_credentials():
     imported = parse_import(ImportInput(format='browser', text="""请求网址
 http://127.0.0.1:8100/items?limit=2&token=example-token

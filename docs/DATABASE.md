@@ -93,3 +93,7 @@
 ## 项目业务数据库连接
 
 `0008_api_project_databases` 在平台库创建 `api_project_databases`。每行记录 MySQL 主机、端口、数据库名、账号、加密密码、连接名称、备注及创建和更新时间。主键和归属字段使用 BIGINT。`owner_id` 和 `collection_id` 分别关联用户和接口项目并级联删除。连接名称在 `(owner_id, collection_id, name)` 范围内唯一。业务表和查询结果由各自连接实时读取。
+
+`0009_api_project_sql_runs` 在平台库创建 `api_project_database_runs`。每个连接最多保留最近 20 次原生 SQL 执行，明文字段记录状态、模式、结果数、耗时和时间。SQL 文本、结果、消息和目标标签以加密快照保存，密文绑定连接 ID。删除连接或项目时快照级联清理。
+
+`0010_api_sql_knowledge` 在平台库创建 `api_project_database_knowledge`，以 `(database_id, scope_key)` 为主键。`scope_key` 由目标主机、端口和库名计算。`content` 保存表及字段说明和业务关系，`revision` 防止并发编辑覆盖，`updated_at` 记录修改时间。连接切换到另一个库时使用对应的知识库，切回可继续使用原有说明。删除连接或项目时级联清理。数据库原生注释和外键通过当前连接实时读取。

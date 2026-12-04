@@ -5,7 +5,7 @@ import ApiResponseView from './ApiResponseView.vue'
 import { useApiConfirmation } from './apiConfirmation'
 import { ApiError, describeError } from './shared/session'
 import {
-  apiRead, apiWrite, downloadFile, outcomeLabels, timeLabel,
+  apiRead, apiWrite, defaultJobTimeoutSeconds, downloadFile, outcomeLabels, timeLabel,
   type BugDraft, type Job, type JobReport, type JobStep, type Library, type Workspace,
 } from './apiWorkspace'
 
@@ -36,7 +36,7 @@ const scenarioId = ref<number | null>(null)
 const datasetId = ref<number | null>(null)
 const jobEnvironmentId = ref<number | null>(props.environmentId)
 const failurePolicy = ref<'stop' | 'continue'>('stop')
-const timeoutSeconds = ref(90)
+const timeoutSeconds = ref(defaultJobTimeoutSeconds)
 const templates = shallowRef<RegressionTemplate[]>([])
 const editingTemplateId = ref<number>()
 const templatesLoading = ref(true)

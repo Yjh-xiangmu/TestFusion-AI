@@ -17,3 +17,5 @@
 用户可为自己的账号新增、更新或删除 OpenAI 与 DeepSeek 的配置。连接验证请求固定官方模型目录，检查保存的模型 ID 是否存在，记录验证时间和状态。关联的 API Key 以本机分环境密钥加密，接口仅返回是否已配置。[OpenAI 模型目录](https://developers.openai.com/api/reference/resources/models/methods/list) · [DeepSeek 模型目录](https://api-docs.deepseek.com/api/list-models/)
 
 接口工作台已接入个人模型生成。模型输入包括方法、字段位置及类型、字段范围、文档响应码和用户填写的测试重点。置信依据来自导入规范或已观察的请求结构。模型返回结构化摘要、待确认项和用例草稿。后端约束模型只能提出已有字段的常规标量修改或鉴权缺失场景，未获文档支持的预期标为待确认。用户审核并采纳后保存用例，再单独触发执行。[OpenAI Chat Completions](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create) · [DeepSeek JSON 输出](https://api-docs.deepseek.com/guides/json_mode/)
+
+数据库知识库导入与 SQL 草稿沿用 DeepSeek 默认思考模式。结构化调用超时时记录事件名、超时阈值、输入 JSON 字符数和请求编号。导入分段可由用户继续分析，写 SQL 返回可审阅的草稿。[DeepSeek 深度思考](https://api-docs.deepseek.com/guides/thinking_mode/)

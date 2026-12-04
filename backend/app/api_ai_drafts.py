@@ -4,12 +4,14 @@ from binascii import Error as Base64Error
 from copy import deepcopy
 from io import BytesIO
 from json import dumps, loads
+import logging
 import re
 from threading import BoundedSemaphore
 from typing import Any, Literal
 from urllib.parse import parse_qsl, urlsplit
 from xml.etree import ElementTree
 from zipfile import BadZipFile, ZipFile
+from zlib import error as ZipDataError
 
 import httpx
 from fastapi import APIRouter, Request
@@ -39,6 +41,7 @@ class DocAnalyzeRoute(DemoRunRoute):
 
 
 router = APIRouter(prefix=f'{API_PREFIX}/api-tests', tags=['api-tests'], route_class=DocAnalyzeRoute)
+logger = logging.getLogger(__name__)
 CHAT_URLS = {
     'openai': 'https://api.openai.com/v1/chat/completions',
     'deepseek': 'https://api.deepseek.com/chat/completions',
@@ -744,6 +747,11 @@ def active_pairs(rows: list[dict], *, lower: bool = False) -> list[tuple[str, st
     )
 
 
+class _WordXmlTree(ElementTree.TreeBuilder):
+    def doctype(self, name, pubid, system):
+        raise ElementTree.ParseError("Unexpected document type declaration")
+
+
 def extract_docx_text(content_base64: str) -> str:
     try:
         raw = b64decode(content_base64, validate=True)
@@ -752,10 +760,13 @@ def extract_docx_text(content_base64: str) -> str:
     if len(raw) > 1536 * 1024:
         raise ApiError(422, 'API_AI_DOC_TOO_LARGE', 'Word 文档不能超过 1.5 MB。')
     try:
-        with ZipFile(BytesIO(raw)) as archive:
-            xml_bytes = archive.read('word/document.xml')
-        root = ElementTree.fromstring(xml_bytes)
-    except (BadZipFile, KeyError, ElementTree.ParseError):
+        with ZipFile(BytesIO(raw)) as archive, archive.open('word/document.xml') as member:
+            xml_limit = 8 * 1024 * 1024
+            xml_bytes = member.read(xml_limit + 1)
+        if len(xml_bytes) > xml_limit:
+            raise ApiError(422, 'API_AI_DOC_TOO_LARGE', 'Word 正文过大，请按章节拆分后上传。')
+        root = ElementTree.fromstring(xml_bytes, parser=ElementTree.XMLParser(target=_WordXmlTree()))
+    except (BadZipFile, EOFError, LookupError, RuntimeError, ZipDataError, ElementTree.ParseError):
         raise ApiError(422, 'API_AI_DOC_INVALID', '无法解析该 .docx 文件，请确认不是旧版 .doc 格式或加密文档。') from None
 
     ns = {'w': 'http://schemas.openxmlformats.org/wordprocessingml/2006/main'}
@@ -1323,6 +1334,10 @@ def structured_model_call(
     except ApiError:
         raise
     except (asyncio.TimeoutError, httpx.TimeoutException):
+        logger.warning(
+            'Model analysis timed out event=%s timeout_seconds=%s request_chars=%d request_id=%s',
+            event, timeout, len(dumps(data, ensure_ascii=False)), request_id,
+        )
         raise ApiError(504, 'API_AI_TIMEOUT', '模型分析超时，请缩短输入或测试点列表后重试。') from None
     except httpx.HTTPError:
         raise ApiError(502, 'API_AI_CONNECTION_FAILED', '无法连接已配置的模型提供商。') from None

@@ -18,7 +18,8 @@ from .api_scope import WorkbenchLocation, dataset_usable, owned_location, pool_s
 from .api_testing import DemoRunRoute, TestRunResult
 from .api_workspace_models import ApiWorkspaceCase, ApiWorkspaceRun, ApiWorkspaceScenario
 from .api_workspace_schemas import (
-    CaseInput, CaseRecord, DebugRequest, DRAFT_TARGET, Extraction, ImportInput, ImportResult, JsonScalar, LiveExtraction, RunRecord,
+    CaseInput, CaseRecord, DebugRequest, DRAFT_TARGET, Extraction, ImportInput, ImportResult, JsonScalar, LiveExtraction,
+    MAX_HTTP_REQUEST_TIMEOUT_MS, RunRecord,
     RunStatus, RunStep, ScenarioInput, ScenarioRecord, ScenarioStep, VARIABLE, VariableName, Workspace, WorkspaceId,
     WorkspaceRequest, is_secret_key,
 )
@@ -55,7 +56,7 @@ router = APIRouter(prefix=f"{API_PREFIX}/api-tests", route_class=WorkspaceRoute,
 
 class ExecutionInput(InputSchema):
     environment_id: WorkspaceId | None = None
-    timeout_ms: int = Field(default=45_000, strict=True, ge=250, le=60_000)
+    timeout_ms: int = Field(default=MAX_HTTP_REQUEST_TIMEOUT_MS, strict=True, ge=250, le=MAX_HTTP_REQUEST_TIMEOUT_MS)
     variables: dict[VariableName, JsonScalar] = Field(default_factory=dict, max_length=24, repr=False)
 
 

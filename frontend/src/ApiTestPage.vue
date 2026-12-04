@@ -12,7 +12,9 @@ import ApiJobsPanel from './ApiJobsPanel.vue'
 import ApiLibraryPanel from './ApiLibraryPanel.vue'
 import ApiLoopResults from './ApiLoopResults.vue'
 import ApiProjectDatabaseDialog from './ApiProjectDatabaseDialog.vue'
+import ApiSqlKnowledgeDialog from './ApiSqlKnowledgeDialog.vue'
 import ApiProjectSqlPanel from './ApiProjectSqlPanel.vue'
+import ApiSqlFloatingWindow from './ApiSqlFloatingWindow.vue'
 import ApiRequestEditor from './ApiRequestEditor.vue'
 import ApiResponseView from './ApiResponseView.vue'
 import ApiScenarioEditor from './ApiScenarioEditor.vue'
@@ -21,13 +23,14 @@ import ApiVariableCenter from './ApiVariableCenter.vue'
 import ApiWorkspacePanel from './ApiWorkspacePanel.vue'
 import { provideApiConfirmation } from './apiConfirmation'
 import {
-  apiRead, apiWrite, datasetModes, datasetsFor, downloadFile, readHeaderPool, readPool,
+  apiRead, apiWrite, datasetModes, datasetsFor, defaultJobTimeoutSeconds, downloadFile, httpExecutionBrowserWait, readHeaderPool, readPool,
   type ApiCase, type BugSource, type Collection, type DataRow, type DatasetReadMode, type ImportDraft, type Job, type JsonScalar,
-  type Library, type LiveExtraction, type Method, type PoolHeader, type PoolVariable, type RunRecord, type Scenario,
+  type Library, type LiveExtraction, type Method, type PoolHeader, type PoolVariable, type ProjectDatabase, type RunRecord, type Scenario,
   type Scope, type TreeLocation, type Workspace, type WorkspaceRequest,
 } from './apiWorkspace'
 import './apiWorkbench.css'
 import './apiWorkbenchPrototype.css'
+import './apiSqlWorkbench.css'
 
 type SendMode = 'target' | 'local' | 'public'
 type ObservedResponse = { status_code: number | null; body: string }
@@ -53,9 +56,11 @@ const ruleLabels: Record<string, string> = {
 }
 const router = useRouter()
 const { current: confirmation, answer, confirm } = provideApiConfirmation()
-const view = ref<'workbench' | 'jobs' | 'hub' | 'sql'>('workbench')
+const view = ref<'workbench' | 'jobs' | 'hub'>('workbench')
 const databaseDialog = shallowRef<Collection>()
 const sqlProject = shallowRef<Collection>()
+const sqlKnowledge = shallowRef<{ project: Collection; connection: ProjectDatabase; table?: string }>()
+const sqlWindowMode = ref<'open' | 'minimized' | 'closed'>('closed')
 const databaseRevision = ref(0)
 const hubTab = ref<'import' | 'runs' | 'bugs'>('import')
 const library = shallowRef<Library>({
@@ -179,7 +184,11 @@ function openPool(scope: Scope, initialTab: 'fixed' | 'headers' = 'fixed') {
 function openProjectSql(project: Collection) {
   databaseDialog.value = undefined
   sqlProject.value = project
-  view.value = 'sql'
+  sqlWindowMode.value = 'open'
+}
+
+function openSqlKnowledge(connection: ProjectDatabase, table?: string) {
+  if (sqlProject.value) sqlKnowledge.value = { project: sqlProject.value, connection, table }
 }
 
 async function refreshPool(includeGlobal = false) {
@@ -463,7 +472,7 @@ async function send(tab: Tab, mode: SendMode) {
         collection_id: tab.collectionId, folder_id: tab.folderId, environment_id: environmentId.value,
         variables: mode === 'public' ? {} : requestVariables(tab, request, editor),
         local_send: mode === 'local', public_read: mode === 'public',
-      }, 65_000)
+      }, httpExecutionBrowserWait(request.timeout_ms))
       tab.latestRun = run
       remember(run, tab.step)
       const outcome = run.steps[0]?.result
@@ -569,7 +578,7 @@ function runLoop() {
     const job = await apiWrite<Job>('/jobs', 'POST', {
       name: saved.name, case_ids: [saved.id], environment_id: environmentId.value,
       repeat: rounds, dataset_id: dataset?.id ?? null, read_mode: dataset ? loopReadMode.value : null,
-      timeout_seconds: 180, loop: true, failure_policy: 'continue',
+      timeout_seconds: defaultJobTimeoutSeconds, loop: true, failure_policy: 'continue',
     })
     tab.loopId = job.id
     tab.loopTotal = job.total
@@ -836,8 +845,6 @@ onUnmounted(() => { window.removeEventListener('keydown', onKeyDown) })
 
     <section v-if="ready && view !== 'workbench'" class="wb-tools-view">
       <button class="btn secondary sm api-fit" type="button" @click="view = 'workbench'">← 返回项目工作台</button>
-      <ApiProjectSqlPanel v-if="view === 'sql' && sqlProject" :key="sqlProject.id" :project="sqlProject"
-        :revision="databaseRevision" @configure="databaseDialog = sqlProject" />
       <ApiJobsPanel v-if="view === 'jobs'" :workspace="workspace" :library="library" :environment-id="environmentId"
         :project="projectBatch" @refresh="refresh" />
 
@@ -868,8 +875,18 @@ onUnmounted(() => { window.removeEventListener('keydown', onKeyDown) })
       @changed="refresh" @locate="locate" @set-override="applyOverride" @remove-override="removeOverride"
       @clear-overrides="sessionVars = {}" />
 
+    <ApiSqlFloatingWindow v-if="ready && sqlProject" :project-name="sqlProject.name" :mode="sqlWindowMode"
+      @change="sqlWindowMode = $event">
+      <ApiProjectSqlPanel :key="sqlProject.id" :project="sqlProject" :revision="databaseRevision"
+        @configure="databaseDialog = sqlProject" @open-knowledge="openSqlKnowledge" />
+    </ApiSqlFloatingWindow>
+
+    <ApiSqlKnowledgeDialog v-if="sqlKnowledge" :key="sqlKnowledge.connection.id"
+      :project="sqlKnowledge.project" :connection="sqlKnowledge.connection" :initial-table="sqlKnowledge.table"
+      @close="sqlKnowledge = undefined" />
+
     <ApiProjectDatabaseDialog v-if="ready && databaseDialog" :key="databaseDialog.id" :project="databaseDialog"
-      :inside-sql="view === 'sql'" @close="databaseDialog = undefined" @changed="databaseRevision++"
+      :inside-sql="sqlWindowMode === 'open' && sqlProject?.id === databaseDialog.id" @close="databaseDialog = undefined" @changed="databaseRevision++"
       @open-sql="openProjectSql(databaseDialog)" />
 
     <div v-if="ready && envOpen" class="wb-modal-bg" @click.self="envOpen = false">

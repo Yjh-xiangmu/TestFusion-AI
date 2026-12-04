@@ -143,8 +143,41 @@ export type ProjectDatabase = Omit<ProjectDatabaseInput, 'password'> & {
 export type ProjectDatabaseTable = {
   name: string; columns: { name: string; type: string; nullable: boolean; key: string }[]
 }
+export type SqlKnowledgeColumn = ProjectDatabaseTable['columns'][number] & { comment?: string }
+export type SqlKnowledgeTable = { name: string; comment: string; columns: SqlKnowledgeColumn[] }
+export type SqlFieldNote = { name: string; description: string; unit: string; values: string }
+export type SqlTableNote = { name: string; description: string; aliases: string[]; fields: SqlFieldNote[] }
+export type SqlJoinColumns = { from_column: string; to_column: string }
+export type SqlRelationCardinality = 'unknown' | 'one_to_one' | 'one_to_many' | 'many_to_one' | 'many_to_many'
+export type SqlKnowledgeRelation = {
+  from_table: string; to_table: string; columns: SqlJoinColumns[]; cardinality: SqlRelationCardinality; description: string
+}
+export type SqlForeignKey = Pick<SqlKnowledgeRelation, 'from_table' | 'to_table' | 'columns'> & { name: string; source: 'foreign_key' }
+export type SqlKnowledgeCatalog = { mysql_version: string; tables: SqlKnowledgeTable[]; foreign_keys: SqlForeignKey[] }
+export type SqlKnowledgeDocument = {
+  scope_key: string; revision: number; table_notes: SqlTableNote[]; relations: SqlKnowledgeRelation[]
+}
 export type ProjectSqlResult = {
   columns: string[]; rows: JsonScalar[][]; row_count: number; truncated: boolean; affected_rows: number | null; duration_ms: number
+}
+export type ProjectSqlMode = 'script' | 'selection' | 'ai'
+export type ProjectSqlRunStatus = 'finished' | 'error' | 'incomplete'
+export type ProjectSqlRun = {
+  sql: string; mode: ProjectSqlMode; status: ProjectSqlRunStatus; duration_ms: number; history_id: number | null
+  connection_name: string; database_name: string; created_at?: string
+  results: Omit<ProjectSqlResult, 'affected_rows'>[]
+  messages: { index: number; level: 'success' | 'error' | 'notice'; text: string; duration_ms: number; warning_count: number }[]
+}
+export type ProjectSqlHistory = {
+  id: number; status: ProjectSqlRunStatus; mode: ProjectSqlMode; result_count: number; duration_ms: number; created_at: string
+}
+export type ProjectTablePage = { columns: string[]; rows: JsonScalar[][]; has_more: boolean; truncated: boolean }
+export type ProjectSqlDraft = {
+  sql: string; summary: string
+  context: {
+    tables: string[]; total_tables?: number; limited: boolean
+    relations: (SqlKnowledgeRelation & { source: 'foreign_key' | 'manual'; name: string })[]
+  }
 }
 export type Folder = { id: number; name: string; collection_id: number; variable_count?: number }
 export type SavedVariable = { name: string; secret: boolean; value: JsonScalar; configured: boolean }
@@ -256,13 +289,27 @@ export const outcomeLabels: Record<JobStatus, string> = {
   queued: '排队中', running: '运行中', cancelled: '已取消', timed_out: '已超时',
 }
 
-export function apiRead<T>(path: string) {
-  return request<T>('/api-tests' + path)
+export const requestTimeoutMs = { minimum: 250, default: 30_000, maximum: 120_000 } as const
+export const defaultJobTimeoutSeconds = 300
+export const projectDatabaseWaitMs = { connection: 90_000, execution: 155_000, ai: 320_000 } as const
+
+export function httpExecutionBrowserWait(timeoutMs: number = requestTimeoutMs.default) {
+  return timeoutMs + 15_000
+}
+
+export function apiRead<T>(path: string, timeoutMs?: number) {
+  return request<T>('/api-tests' + path, { signal: timeoutMs === undefined ? undefined : AbortSignal.timeout(timeoutMs) })
 }
 
 export function projectDatabasePath(projectId: number, databaseId?: number) {
   const base = '/projects/' + projectId + '/databases'
   return databaseId === undefined ? base : base + '/' + databaseId
+}
+
+export function sqlRelationshipLabel(relation: Pick<SqlKnowledgeRelation, 'from_table' | 'to_table' | 'columns'>) {
+  return relation.columns.map(pair =>
+    relation.from_table + '.' + pair.from_column + ' = ' + relation.to_table + '.' + pair.to_column,
+  ).join(' AND ')
 }
 
 export function apiWrite<T>(path: string, method: 'POST' | 'PUT' | 'DELETE', input?: unknown, timeout = 15_000) {

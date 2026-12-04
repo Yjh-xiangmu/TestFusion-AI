@@ -480,10 +480,11 @@ def execute_request(
     prepared = None
     if not CAPACITY.acquire(blocking=False):
         return TestRunResult(status='error', duration_ms=0, error='接口执行繁忙，请稍后重试。'), {}
+    request_budget = details.timeout_ms / 1000
+    if remaining_seconds is not None:
+        request_budget = min(request_budget, remaining_seconds)
     try:
-        timeout = details.timeout_ms / 1000
-        if remaining_seconds is not None:
-            timeout = min(timeout, remaining_seconds)
+        timeout = request_budget
         if timeout <= 0:
             raise asyncio.TimeoutError
         deadline = monotonic() + timeout
@@ -540,7 +541,7 @@ def execute_request(
     except (RequestPreparationError, TargetPolicyError, SandboxError) as exc:
         error = str(exc)
     except (TimeoutError, asyncio.TimeoutError, httpx.TimeoutException):
-        error = '接口请求超时。'
+        error = f'接口请求超时（本次时限 {max(0, request_budget):.3g} 秒）。'
     except httpx.HTTPError as exc:
         error = f'无法连接目标（{type(exc).__name__}），请检查服务是否已启动、地址端口或网络代理。'
     except (ValueError, ValidationError, RecursionError):

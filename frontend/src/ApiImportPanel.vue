@@ -6,7 +6,8 @@ import { RouterLink } from 'vue-router'
 import StatusMessage from './shared/StatusMessage.vue'
 import { ApiError, describeError, request } from './shared/session'
 import {
-  apiWrite, detectImportFormat, outcomeLabels, type ApiCase, type Assertion, type DataRow, type ImportDraft,
+  apiWrite, detectImportFormat, httpExecutionBrowserWait, outcomeLabels, requestTimeoutMs,
+  type ApiCase, type Assertion, type DataRow, type ImportDraft,
   type ImportFormat, type Library, type RunRecord, type WorkspaceRequest,
 } from './apiWorkspace'
 
@@ -379,7 +380,7 @@ async function runEntries(targets: Entry[]) {
       const run = await apiWrite<RunRecord>('/cases/' + item.savedId + '/run', 'POST', {
         environment_id: props.environmentId,
         variables: props.sessionVariables ?? {},
-      }, 65_000)
+      }, httpExecutionBrowserWait(requestTimeoutMs.maximum))
       item.lastRun = run
       emit('recordRun', run)
       if (run.status === 'passed' || run.status === 'completed') passed += 1

@@ -3,7 +3,11 @@ import type { UserConfig } from 'vite'
 
 export function localServer(port: number): UserConfig {
   const proxy = {
-    '^/api(?:/|$)': process.env.TESTFUSION_API_TARGET || 'http://127.0.0.1:8000',
+    '^/api(?:/|$)': {
+      target: process.env.TESTFUSION_API_TARGET || 'http://127.0.0.1:8000',
+      timeout: 340_000,
+      proxyTimeout: 340_000,
+    },
   }
   const listener = { host: '127.0.0.1', port, strictPort: true, proxy }
   const frontendRoot = fileURLToPath(new URL('.', import.meta.url))

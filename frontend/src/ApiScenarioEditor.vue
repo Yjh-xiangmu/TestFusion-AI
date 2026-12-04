@@ -7,7 +7,7 @@ import ApiSplitPane from './ApiSplitPane.vue'
 import { useApiConfirmation } from './apiConfirmation'
 import { ApiError, describeError } from './shared/session'
 import {
-  apiWrite, datasetModes, datasetsFor, type ApiCase, type DatasetReadMode, type Job, type Library,
+  apiWrite, datasetModes, datasetsFor, defaultJobTimeoutSeconds, type ApiCase, type DatasetReadMode, type Job, type Library,
   type LiveExtraction, type Scenario, type ScenarioStep, type TreeLocation,
 } from './apiWorkspace'
 
@@ -110,7 +110,7 @@ function run() {
     job.value = await apiWrite<Job>('/jobs', 'POST', {
       name: saved.name, scenario_id: saved.id, environment_id: props.environmentId,
       failure_policy: saved.failure_policy, repeat: saved.repeat, dataset_id: saved.dataset_id,
-      read_mode: saved.read_mode, loop: true, timeout_seconds: 180,
+      read_mode: saved.read_mode, loop: true, timeout_seconds: defaultJobTimeoutSeconds,
     })
     jobId.value = job.value.id
   })

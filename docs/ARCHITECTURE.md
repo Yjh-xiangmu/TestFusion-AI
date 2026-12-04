@@ -49,3 +49,9 @@ flowchart TD
 目标策略按账号授权目标、方法与路径，HTTP 连接使用固定 IPv4，HTTPS 保留域名用于证书验证。导入由本地解析器完成。个人模型只接收经用户确认的字段元数据和测试重点，返回草稿供审核保存。[HTTPX TLS 主机扩展](https://www.python-httpx.org/advanced/extensions/#sni_hostname)
 
 项目数据库配置使用平台会话核对归属并保存元数据。测试连接、表结构和 SQL 操作在释放平台会话后使用独立的 PyMySQL 短连接。凭据解析和外部执行函数可供后续数据库断言复用。
+
+项目 SQL 浮窗用 MySQL 多语句协议处理原生脚本，按服务器返回顺序读取每个结果集，兼容客户端 `DELIMITER`。数据页签通过参数化查询分页读取选中的表。历史快照保存到平台库，AI 草稿沿用个人模型配置和结构化响应处理。[MySQL 多语句协议](https://dev.mysql.com/doc/c-api/8.0/en/c-api-multiple-queries.html)
+
+SQL 知识库将人工说明与 MySQL 元数据合并。生成草稿时先依据表名、别名、字段和关系说明匹配，再沿外键及业务关系查找匹配表之间的最短路径。结构在 30,000 字符预算内时直接发送。超出预算时优先保留明确提到的表、中间表和复合连接字段。库中有超过 40 张表时，裁剪后的详细结构最多包含 25 张表。MySQL 元数据通过 `INFORMATION_SCHEMA` 读取。[MySQL 字段元数据](https://dev.mysql.com/doc/mysql-infoschema-excerpt/5.7/en/information-schema-columns-table.html) [MySQL 外键元数据](https://dev.mysql.com/doc/mysql-infoschema-excerpt/5.7/en/information-schema-key-column-usage-table.html)
+
+知识库文档导入抽取 Word 正文与表格或接收文本，脱敏后优先按空行或 Markdown 标题切分，分段间最多保留 300 字符用于衔接。客户端逐段调用个人模型并汇总。结构超出 14,000 字符时，只选择当前段落命中的表和直接关联表，完整保留选中表的字段，最多展开 20 张表。另附最多 300 个物理表名用于核对。页面将选中的草稿合并到现有编辑表单，保存继续使用知识库文档版本控制。

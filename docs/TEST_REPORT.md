@@ -115,3 +115,38 @@
 - 后端在 `TF_TEST_MYSQL=1`、`TF_TEST_PROJECT_DATABASE_BROWSER=1`、`TF_TEST_API_DEMO=1` 下执行 `pytest -q -rs`，107 项通过。浏览器覆盖项目菜单、测试及保存连接、查看表字段、只读拦截和确认写入。真实 MySQL 集成覆盖双项目与双账号隔离、错误密码、端口不可达、200 行截断、主库保护和级联删除。外部连接失败后保存接口和使用本机授权演示目标调试均通过。
 - 从运行中的测试工作台调用「测试连接」，用户授权的本机 3306 和远程 3306 均返回 HTTP 200，MySQL 版本分别为 8.0.26 和 8.0.45。两次临时验证后，验收项目的已保存连接数为零。实际增删改查使用合成测试库数据。
 - 使用常见 MySQL 元数据查询语法和 `utf8mb4_general_ci`。MySQL 5.6、5.7 尚未实机验证，当前 PyMySQL 官方支持范围从 5.7 开始。[PyMySQL 兼容范围](https://pymysql.readthedocs.io/en/latest/user/installation.html)
+
+## 项目 SQL 浮窗与原生执行（2026-12-04）
+
+- 前端 `npm run build` 通过类型检查和打包。平台隔离测试库执行 `python -m alembic upgrade head` 并就绪于 `0009_api_project_sql_runs`。
+- 开启 `TF_TEST_MYSQL=1`、`TF_TEST_NATIVE_MYSQL=1`、`TF_TEST_PROJECT_DATABASE_BROWSER=1`、`TF_TEST_API_DEMO=1` 执行 `pytest -q -rs --tb=short`，109 项通过。
+- 使用独立临时 MySQL 8.0.26 验证表数据筛选分页、建表和批量执行、CTE、事务回滚、存储过程、错误时的前序结果、历史加密与项目隔离。浏览器验收覆盖窗口拖动缩放及最小化、点表切换、执行选区、快照回看和 AI 草稿运行。
+- AI 验证使用测试模型响应，覆盖表结构上下文与草稿确认流程。真实模型服务及 MySQL 5.6、5.7 留待有对应测试环境时实机验证。
+- 数据库配置弹窗交互回归在旧版复现了从主机地址拖选至弹窗外松开时丢失表单。修复后运行 `npm run build` 及 `pytest -q tests/test_api_project_databases.py::test_project_sql_browser`，构建通过且浏览器用例 1 项通过，验证拖选和点击背景后表单与输入均保留。
+- 超时调整后，前端 `npm run build` 通过。启用隔离 MySQL、浏览器及演示 HTTP 用例后运行 `pytest -q -rs --tb=short`，111 项通过。本机慢响应实测中，HTTP 请求在 6.14 秒返回 200，延迟握手的 MySQL 连接在 11.06 秒成功返回版本。隔离测试环境已重启并通过就绪检查。
+
+## SQL 数据库知识库（2026-12-04）
+
+- 隔离测试库 `testfusion_ai_test` 执行 `python -m alembic upgrade head` 和 `python -m alembic current`。测试 API 重启后报告 `0010_api_sql_knowledge` 就绪。
+- 前端 `npm run build` 通过。首轮 `pytest -q -rs --tb=short` 有 112 项通过、1 项失败，浏览器测试未能通过文字标签定位关系编辑下拉框。补全下拉框的无障碍名称后，启用隔离 MySQL、原生执行、浏览器和本机 HTTP 目标，复测 113 项通过。
+- 临时 MySQL 8.0.26 验证了注释与外键读取、业务说明入库、跨连接、项目和账号隔离、变更目标后恢复原库说明，以及旧版本文档返回 409。单元测试覆盖宽表选取、字段保留、关系匹配和过期字段过滤。
+- Chrome 验证了查看注释、补充表别名和字段单位、保存业务关系后重新打开，以及展开 AI 草稿所用表与关系。AI 使用受控响应验证模型入参和已有确认运行流程。真实模型服务、MySQL 5.6 和 5.7 尚待实机验证。
+
+### SQL 长关联路径回归（2026-12-04）
+
+- `pytest tests/test_api_project_databases.py -k 'sql_knowledge_selection or long_join_path' -q --tb=short` 通过 2 项。模拟库含 318 张表，其中 300 张干扰表带相近注释和外键。在结构精简后，18 张业务表及 17 条复合连接关系完整保留。
+- `npm run build` 通过。启用隔离 MySQL、原生执行、Chrome 和本机 HTTP 目标后运行 `pytest -q -rs --tb=short`，114 项通过。Chrome 验证结构精简时的可见表数提示。模型响应使用测试替身。
+- 隔离测试环境重启后通过 API 就绪检查，数据库修订仍为 `0010_api_sql_knowledge`。
+
+### 知识库 AI 文档导入（2026-12-04）
+
+- `pytest tests/test_api_project_databases.py -k 'knowledge_source or knowledge_document_import' -q -rs --tb=short` 通过 2 项。覆盖 Word 段落和表格、长文档切分、异常文件、脱敏、项目与账号隔离、目标变更和实时表字段校验。
+- `npm run build` 通过。启用隔离 MySQL、原生执行、Chrome 和本机 HTTP 目标后运行 `pytest -q -rs --tb=short`，116 项通过。Chrome 验证 Word 上传、查看原文和待核对内容、勾选后填入、保留现有说明与关系，以及显式保存。
+- 本轮使用受控响应验证模型入参和返回校验。隔离测试环境加载新版后通过就绪检查，继续使用 `0010_api_sql_knowledge`。
+
+### 大库 AI 超时与继续分析（2026-12-04）
+
+- `pytest tests/test_api_database_ai_scale.py tests/test_api_project_databases.py -m 'not mysql' -q --tb=short` 通过 41 项。覆盖大库表与一跳关系筛选、20／25 张详细表上限、300 个物理表名、146 张表长正文拆分、超时脱敏日志和 DeepSeek 请求格式。
+- 用户端和管理端 `npm run build` 均通过。启用隔离 MySQL、Chrome 与本机 HTTP 目标后，`pytest -q -rs --tb=short` 通过 124 项。Chrome 确认第 2 段返回超时后，第 1 段草稿仍可查看，「继续分析」只重试第 2 段。隔离测试环境的 API 与两个前端代理重启后均通过就绪检查。
+- 通过现有模型适配器调用真实 `deepseek-v4-pro`，输入仅使用 146 张合成表和对应说明。6 段全部完成，单段耗时 99.7 至 187.8 秒，提取 146 张表的说明，并通过 12 组字段单位、枚举和关联映射核对。模型生成流程只检查草稿。
+- SQL 草稿的 240 秒等待和结构裁剪通过本地回归。真实 DeepSeek 的 SQL 草稿请求失败后单独复测，供应商返回 HTTP 402，余额不足。[DeepSeek 错误码说明](https://api-docs.deepseek.com/quick_start/error_codes/)

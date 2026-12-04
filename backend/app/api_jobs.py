@@ -50,7 +50,7 @@ class BatchInput(InputSchema):
     dataset_id: WorkspaceId | None = None
     environment_id: WorkspaceId | None = None
     failure_policy: Literal['stop', 'continue'] = 'stop'
-    timeout_seconds: int = Field(default=90, strict=True, ge=1, le=600)
+    timeout_seconds: int = Field(default=300, strict=True, ge=1, le=600)
     repeat: int = Field(default=1, strict=True, ge=1, le=100)
     read_mode: DatasetReadMode | None = None
     loop: bool = False

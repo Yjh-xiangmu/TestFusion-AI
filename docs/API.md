@@ -118,7 +118,7 @@
 
 ## 项目业务数据库
 
-以下路径使用前缀 `/api/v1/api-tests/projects/{collection_id}/databases`。项目及连接均校验当前用户归属。写入、测试连接和执行 SQL 要求已允许的来源及 CSRF。
+以下路径使用前缀 `/api/v1/api-tests/projects/{collection_id}/databases`。项目及连接均校验当前用户归属。写入、测试连接、执行 SQL 和导入知识库文档要求已允许的来源及 CSRF。
 
 | 方法与子路径 | 用途 |
 | --- | --- |
@@ -128,6 +128,24 @@
 | `DELETE /{db_id}` | 删除连接配置 |
 | `POST /test` | 测试表单或已存的 `db_id`，新连接表单省略库名时仅验证服务器登录，成功返回 `connected` 与 `version` |
 | `GET /{db_id}/tables` | 返回当前库可见的表名与字段概览 |
+| `GET /{db_id}/tables/data` | 按 `table`、`page`、`page_size`、`column`、`keyword` 查看单表分页数据 |
 | `POST /{db_id}/query` | 提交 `sql` 与 `read_only`，默认只读 |
+| `POST /{db_id}/sql-runs` | 提交原生 `sql` 与 `mode`（`script`、`selection`、`ai`），返回顺序结果集、执行消息和快照 ID |
+| `GET /{db_id}/sql-runs` | 列出当前连接最近 20 次的时间、状态、模式、结果数量和耗时 |
+| `GET /{db_id}/sql-runs/{run_id}` | 读取保存的语句与结果快照 |
+| `GET /{db_id}/knowledge` | 返回当前连接和目标库的 `scope_key`、`revision`、`table_notes`、`relations` |
+| `PUT /{db_id}/knowledge` | 提交上述完整文档并返回新版本。目标库或版本变化时返回 409 `PROJECT_DB_KNOWLEDGE_CHANGED` |
+| `GET /{db_id}/knowledge/schema` | 实时读取当前库的 `mysql_version`、含注释与字段概览的 `tables`，以及 `foreign_keys` |
+| `POST /{db_id}/knowledge/import/source` | 验证 `scope_key`，接收 `docx_base64` 或 `text`，返回脱敏并按正文切分的 `sections` |
+| `POST /{db_id}/knowledge/import/preview` | 提交 `scope_key`、`model_config_id` 和单个 `section`，返回 `table_notes`、带 `source` 与 `evidence` 的 `relations` 及 `unmatched` |
+| `POST /{db_id}/ai-sql` | 提交 `model_config_id`、`description` 和可选 `table`，返回 `sql`、`summary`、参考结构 `context` |
 
-SQL 响应包含 `columns`、`rows`、`row_count`、`truncated`、`affected_rows`、`duration_ms`。查询结果按列顺序返回，达到 200 行或响应大小上限时标记截断。变更类成功时返回受影响行数。
+单条查询接口响应包含 `columns`、`rows`、`row_count`、`truncated`、`affected_rows`、`duration_ms`。原生执行返回 `results` 和 `messages`，状态为 `finished`、`error` 或 `incomplete`。查询输出达到 200 行或响应大小上限时标记截断，SQL 错误保留已经收到的前序结果。
+
+`table_notes` 包含表名、业务说明、别名和字段说明，每个字段可填写含义、单位及枚举或取值规则。`relations` 保存来源与目标表、字段映射、关联类型和说明，支持多个字段映射。生成草稿时返回的 `context` 包含实际发送的 `tables`、`relations`，当前库可见表总数 `total_tables`，以及是否按输入预算精简结构的 `limited`。关系来源由 `source` 标明，值为 `manual` 或 `foreign_key`。
+
+导入预览校验实时表名及连接字段，使用 `document` 或 `foreign_key` 标明关系来源。`evidence` 是可在文档分段中核对的原文。用户选取草稿后通过原知识库 `PUT` 保存，提交前从关系条目去除预览属性 `source` 与 `evidence`。
+
+导入正文最多 300,000 字符，`section` 最多 3,000 字符。导入预览与 SQL 草稿的模型等待时间分别为 300 秒与 240 秒。导入模型的结构输入包含最多 300 个 `all_table_names`，以便匹配当前段落中只出现业务名称的表。
+
+数据库连接或响应超时返回 HTTP 504 与 `PROJECT_DB_TIMEOUT`，提示中区分发生阶段。单次工作台 HTTP 请求的 `timeout_ms` 默认 30000 毫秒，可设为 250 至 120000 毫秒。批量任务默认总时限为 300 秒。
